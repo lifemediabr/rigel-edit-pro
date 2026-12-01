@@ -129,22 +129,102 @@ def forma_de_onda(arq, destino):
          "aformat=channel_layouts=mono,showwavespic=s=2400x160:colors=0xF6F3EC:scale=sqrt", "-frames:v", "1", str(destino)])
 
 
-def srt_de_palavras(palavras, destino, max_chars=42, max_dur=6.0):
-    """Legenda SRT a partir das palavras do Whisper (2 linhas de até 42 caracteres)."""
+# ---------------------------------------------------------------- legenda padrão Netflix (01/12)
+# Guia Netflix (Timed Text Style Guide): até 42 caracteres por linha (CJK: 16), no máximo 2 linhas, 5/6 s a 7 s na tela,
+# velocidade de leitura até 17 caracteres/s (CJK: 7), 2 quadros de intervalo entre legendas, quebra de linha equilibrada
+# (depois de pontuação; nunca deixando artigo/preposição no fim da 1ª linha; de preferência a 2ª linha maior).
+NF_MIN, NF_MAX, NF_GAP = 5 / 6, 7.0, 2 / 24
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+_FRACAS = set("a o as os um uma uns umas de do da dos das no na nos nas em ao à e ou para por com sem que se "
+              "the a an of to in on at for and or with from by el la los las un una del al y en con por le les des du et "
+              "à au aux pour sur der die das den dem ein eine und zu mit von il lo gli di del della e per".split())
+
+
+def _cjk(txt):
+    return bool(_CJK.search(txt or ""))
+
+
+def _lim(txt):
+    return 16 if _cjk(txt) else 42
+
+
+def quebrar_linhas(txt):
+    """Divide em até 2 linhas no padrão Netflix (texto já do tamanho de uma legenda)."""
+    txt = re.sub(r"\s+", " ", (txt or "").replace("\n", " ")).strip()
+    m = _lim(txt)
+    if len(txt) <= m:
+        return txt
+    if _cjk(txt) and " " not in txt:
+        meio = (len(txt) + 1) // 2
+        for d in range(0, meio):  # prefere quebrar depois de pontuação perto do meio
+            for k in (meio - d, meio + d):
+                if 0 < k < len(txt) and txt[k - 1] in "、。，！？" and k <= m and len(txt) - k <= m:
+                    return txt[:k] + "\n" + txt[k:]
+        return txt[:meio] + "\n" + txt[meio:]
+    pal = txt.split(" ")
+    melhor, nota = None, None
+    for k in range(1, len(pal)):
+        l1, l2 = " ".join(pal[:k]), " ".join(pal[k:])
+        n = abs(len(l1) - len(l2))
+        n += 0 if (len(l1) <= m and len(l2) <= m) else 1000 + max(len(l1), len(l2))
+        if re.search(r"[,;:.!?…]$", l1):
+            n -= 12
+        if pal[k - 1].lower().strip(",.") in _FRACAS:
+            n += 25
+        if len(l1) > len(l2):
+            n += 3  # pirâmide: a de baixo maior
+        if nota is None or n < nota:
+            melhor, nota = l1 + "\n" + l2, n
+    return melhor
+
+
+def _dividir(a, b, txt):
+    """Legenda maior que 2 linhas (ex.: tradução mais longa): divide em duas, com o tempo proporcional ao texto."""
+    txt = re.sub(r"\s+", " ", txt.replace("\n", " ")).strip()
+    if len(txt) <= 2 * _lim(txt):
+        return [(a, b, txt)]
+    meio = len(txt) // 2
+    cortes = [k for k in range(1, len(txt)) if txt[k - 1] in ".!?;:,，。、" and (" " not in txt or txt[k:k + 1] in (" ", ""))] \
+        or [k for k in range(1, len(txt)) if txt[k] == " "] or [meio]
+    k = min(cortes, key=lambda x: abs(x - meio))
+    t1, t2 = txt[:k].strip(), txt[k:].strip()
+    tm = a + (b - a) * len(t1) / max(1, len(t1) + len(t2))
+    return _dividir(a, tm - NF_GAP / 2, t1) + _dividir(tm + NF_GAP / 2, b, t2)
+
+
+def ajustar_tempos(cues):
+    """Tempo mínimo/máximo, velocidade de leitura e intervalo de 2 quadros entre legendas."""
+    out = []
+    for i, (a, b, txt) in enumerate(cues):
+        cps = 7 if _cjk(txt) else 17
+        prox = cues[i + 1][0] if i + 1 < len(cues) else a + 60
+        fim = max(b, a + NF_MIN, a + len(txt.replace("\n", "")) / cps)
+        fim = min(fim, a + NF_MAX, prox - NF_GAP)
+        out.append((a, max(fim, a + 0.3), txt))
+    return out
+
+
+def srt_de_palavras(palavras, destino, max_chars=42, max_dur=NF_MAX):
+    """Legenda SRT das palavras do Whisper, no padrão Netflix."""
     cues, atual = [], []
+    lim = 2 * (16 if any(_cjk(p["w"]) for p in palavras[:50]) else max_chars)
+    sep = "" if lim == 32 else " "
+    txt = lambda L: sep.join(p["w"].strip() for p in L)
 
     def fecha():
         if atual:
-            cues.append((atual[0]["t0"], atual[-1]["t1"], " ".join(p["w"] for p in atual)))
+            cues.append((atual[0]["t0"], atual[-1]["t1"], txt(atual)))
             atual.clear()
-    for i, p in enumerate(palavras):
-        if atual and (p["t0"] - atual[-1]["t1"] > 0.6 or p["t1"] - atual[0]["t0"] > max_dur
-                      or len(" ".join(x["w"] for x in atual)) + len(p["w"]) > max_chars * 2):
+    for p in palavras:
+        if atual and (p["t0"] - atual[-1]["t1"] > 0.5 or p["t1"] - atual[0]["t0"] > max_dur
+                      or len(txt(atual + [p])) > lim):
             fecha()
         atual.append(p)
-        if re.search(r"[.!?]$", p["w"]):
+        w = p["w"].strip()
+        if re.search(r"[.!?…。！？]$", w) or (re.search(r"[,;:，、]$", w) and len(txt(atual)) > lim * 0.6):
             fecha()
     fecha()
+    cues = ajustar_tempos(cues)
     escrever_srt(cues, destino)
     return cues
 
@@ -155,9 +235,14 @@ def _srt_tc(t):
 
 
 def escrever_srt(cues, destino):
+    # toda legenda gravada passa pelo padrão Netflix (inclusive as traduzidas, que mudam de tamanho)
+    cues = ajustar_tempos([c for (a, b, t) in cues for c in _dividir(a, b, t)])
     linhas = []
     for i, (a, b, txt) in enumerate(cues, 1):
-        linhas += [str(i), f"{_srt_tc(a)} --> {_srt_tc(b)}", txt.strip(), ""]
+        q = quebrar_linhas(txt)
+        if re.search(r"[\u0590-\u08ff]", q):  # árabe/hebraico: marca a linha como direita-para-esquerda (pontuação no lado certo)
+            q = "\n".join("\u200f" + l for l in q.split("\n"))
+        linhas += [str(i), f"{_srt_tc(a)} --> {_srt_tc(b)}", q, ""]
     Path(destino).write_text("\n".join(linhas), encoding="utf-8")
 
 
@@ -428,7 +513,9 @@ def renderizar(arq, pasta: Path, cortes, duracao, look="docu", destino="playout"
 
 def queimar_legenda(video: Path, srt: Path, saida: Path):
     """Legenda gravada na imagem (01/12): fonte clara com contorno, embaixo, tamanho para TV. Áudio sem mexer."""
-    est = "FontName=DejaVu Sans,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,MarginV=28"
+    # estilo Netflix: sem serifa (Noto Sans: todas as escritas, com acentos), branco, contorno fino e sombra suave, centralizado embaixo
+    est = ("FontName=Noto Sans,FontSize=17,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,"
+           "BorderStyle=1,Outline=1.1,Shadow=0.7,Alignment=2,MarginV=20,WrapStyle=2,Encoding=-1")
     caminho = str(srt).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video), "-vf", f"subtitles='{caminho}':force_style='{est}'",
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", "-c:a", "copy", "-movflags", "+faststart", str(saida)])

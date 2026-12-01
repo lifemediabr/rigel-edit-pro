@@ -1,11 +1,15 @@
 """Idiomas: legenda traduzida (grátis, Argos local) e dublagem em voice-over
 (Piper grátis, local) ou ElevenLabs (pago, com a chave do próprio usuário)."""
-import json, math, subprocess, urllib.request, wave
+import json, math, subprocess, urllib.request, urllib.error, wave
 from pathlib import Path
 
 import pipeline as P
 
-NOMES = {"pt": "Português", "es": "Espanhol", "en": "Inglês", "fr": "Francês", "it": "Italiano"}
+NOMES = {"pt": "Português", "es": "Espanhol", "en": "Inglês", "fr": "Francês", "it": "Italiano",
+         # 01/12: mais idiomas (legenda grátis pelo Argos; dublagem IA pela ElevenLabs)
+         "de": "Alemão", "nl": "Holandês", "pl": "Polonês", "sv": "Sueco", "cs": "Tcheco", "ro": "Romeno", "el": "Grego",
+         "ru": "Russo", "uk": "Ucraniano", "tr": "Turco", "ar": "Árabe", "he": "Hebraico", "hi": "Hindi",
+         "id": "Indonésio", "ja": "Japonês", "ko": "Coreano", "zh": "Chinês"}
 # Vozes Piper padrão por idioma [A VALIDAR ouvindo no servidor]
 VOZES_PIPER = {"pt": "pt_BR-faber-medium", "es": "es_ES-davefx-medium", "en": "en_US-lessac-medium",
                "fr": "fr_FR-siwis-medium", "it": "it_IT-riccardo-x_low"}
@@ -93,6 +97,75 @@ def _tts_eleven(texto, destino: Path, chave, voz_id, modelo):
         headers={"xi-api-key": chave, "Content-Type": "application/json", "Accept": "audio/mpeg"})
     with urllib.request.urlopen(req, timeout=120) as r:
         destino.write_bytes(r.read())
+
+
+# ---------------------------------------------------------------- dublagem IA (ElevenLabs Dubbing, 01/12)
+# Dublagem profissional: separa a voz da trilha, clona a voz de cada pessoa que fala, traduz e devolve com música e efeitos.
+# Custo por minuto de vídeo na conta ElevenLabs de QUEM configurou a chave (avisado antes, com confirmação).
+EL = "https://api.elevenlabs.io/v1"
+
+
+def _el(caminho, chave, dados=None, tipo=None, metodo=None, bruto=False, timeout=120):
+    h = {"xi-api-key": chave}
+    if tipo:
+        h["Content-Type"] = tipo
+    req = urllib.request.Request(EL + caminho, data=dados, headers=h, method=metodo or ("POST" if dados else "GET"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            b = r.read()
+    except urllib.error.HTTPError as e:
+        det = e.read().decode("utf-8", "ignore")[:400]
+        raise RuntimeError(f"ElevenLabs recusou ({e.code}): {det}")
+    return b if bruto else json.loads(b.decode() or "{}")
+
+
+def dublar_ia(video: Path, idioma, pasta: Path, cfg, origem="", progresso=None):
+    import time, uuid
+    chave = cfg.get("eleven_chave")
+    if not chave:
+        raise RuntimeError("Para dublar com IA, cadastre a sua chave da ElevenLabs em Configurações.")
+    tmp = pasta / f"dubia_{idioma}"
+    tmp.mkdir(exist_ok=True)
+    aud = tmp / "audio.mp3"  # sobe só o áudio (bem menor que o vídeo); o vídeo original volta intacto no fim
+    P.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video), "-vn", "-ac", "2", "-ar", "44100", "-b:a", "128k", str(aud)])
+    b = "----rigel" + uuid.uuid4().hex
+    campos = {"target_lang": idioma, "source_lang": origem or "auto", "num_speakers": "0", "watermark": "false",
+              "name": f"Rigel {video.stem} {idioma}"}
+    corpo = b"".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in campos.items())
+    corpo += (f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="audio.mp3"\r\n'
+              f"Content-Type: audio/mpeg\r\n\r\n").encode() + aud.read_bytes() + f"\r\n--{b}--\r\n".encode()
+    r = _el("/dubbing", chave, corpo, f"multipart/form-data; boundary={b}", timeout=900)
+    did = r.get("dubbing_id")
+    if not did:
+        raise RuntimeError(f"ElevenLabs não aceitou a dublagem: {str(r)[:300]}")
+    (tmp / "id.txt").write_text(did)
+    prev = max(60.0, float(r.get("expected_duration_sec") or 600))
+    t0 = time.time()
+    while True:
+        time.sleep(15)
+        st = _el(f"/dubbing/{did}", chave)
+        if st.get("status") == "dubbed":
+            break
+        if st.get("status") in ("failed", "error"):
+            raise RuntimeError(f"A dublagem falhou na ElevenLabs: {st.get('error') or st}")
+        if progresso:
+            progresso(min(90, (time.time() - t0) / prev * 90))
+        if time.time() - t0 > 6 * 3600:
+            raise RuntimeError("A ElevenLabs passou de 6 horas sem terminar.")
+    voz = tmp / f"dublado.{idioma}.mp3"
+    voz.write_bytes(_el(f"/dubbing/{did}/audio/{idioma}", chave, bruto=True, timeout=900))
+    saida = pasta / f"video.dubia-{idioma}.mp4"
+    P.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video), "-i", str(voz), "-map", "0:v", "-map", "1:a",
+           "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(saida)])
+    if progresso:
+        progresso(100)
+    return saida
+
+
+def estimar_dublagem_ia(duracao_s):
+    m = max(1, math.ceil(duracao_s / 60))
+    return {"minutos": m, "custo": f"Dublagem IA de {m} min: cobrada por minuto na SUA conta ElevenLabs "
+                                    f"(o valor por minuto depende do seu plano; confira em elevenlabs.io antes de seguir)"}
 
 
 def _dur(arq):

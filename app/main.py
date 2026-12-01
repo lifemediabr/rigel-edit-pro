@@ -124,7 +124,7 @@ def tarefa_baixar(it):
     if it.get("pedido") == "legendar":
         fila_rapida.put(("traduzir", it["id"], it.get("pedido_idioma") or "pt", True))
     elif it.get("pedido") == "dublar":
-        fila_rapida.put(("dublar", it["id"], it.get("pedido_idioma") or "pt", "piper", None))
+        fila_rapida.put(("dublar", it["id"], it.get("pedido_idioma") or "pt", it.get("pedido_provedor") or "piper", it.get("pedido_usuario")))
 
 
 def tarefa_traduzir(it, para, queimar=False):
@@ -142,12 +142,17 @@ def tarefa_traduzir(it, para, queimar=False):
 def tarefa_dublar(it, para, provedor, usuario):
     pasta = BIB / it["id"]
     it["etapa"] = "dublando"; it["progresso"] = 0; gravar_item(it)
-    srt = I.legenda_no_idioma(it, pasta, para, MODELO)
-    gravar_item(it)
-    cues = P.ler_srt(srt)
 
     def prog(p):
         it["progresso"] = round(p); gravar_item(it)
+    if provedor == "ia":  # 01/12: dublagem IA profissional (vozes originais clonadas, música e efeitos preservados)
+        saida = I.dublar_ia(Path(it["arquivo"]), para, pasta, cfg_usuario(usuario), it.get("idioma_audio") or "", prog)
+        it["versoes"] = [v for v in it["versoes"] if v["arquivo"] != str(saida)] + [{"nome": f"Dublado {I.NOMES.get(para, para)} (IA)", "arquivo": str(saida)}]
+        it["etapa"] = "pronto"; it["progresso"] = 100; gravar_item(it)
+        return
+    srt = I.legenda_no_idioma(it, pasta, para, MODELO)
+    gravar_item(it)
+    cues = P.ler_srt(srt)
     saida = I.dublar(Path(it["arquivo"]), cues, para, pasta, provedor, cfg_usuario(usuario), DADOS / "vozes", prog)
     nome = f"Dublado {I.NOMES.get(para, para)} ({'Piper' if provedor == 'piper' else 'ElevenLabs'})"
     it["versoes"] = [v for v in it["versoes"] if v["arquivo"] != str(saida)] + [{"nome": nome, "arquivo": str(saida)}]
@@ -353,7 +358,8 @@ def sair():
 @app.get("/", response_class=HTMLResponse)
 def inicio(req: Request):
     return tpl.TemplateResponse(req, "inicio.html", {"itens": lista_bib(), "jobs": lista_jobs(), "etapas": ETAPAS,
-                                                     "nomes": I.NOMES, "usuario": usuario(req)})
+                                                     "nomes": I.NOMES, "usuario": usuario(req),
+                                                     "tem_eleven": bool(cfg_usuario(usuario(req)).get("eleven_chave"))})
 
 
 @app.get("/editor/{jid}", response_class=HTMLResponse)
@@ -408,7 +414,8 @@ async def config_salvar(req: Request):
 @app.post("/importar")
 async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = Form(""), canal: str = Form("Raíces"),
                    destino: str = Form("biblioteca"), autorizado: str = Form(""), arquivo: UploadFile | None = File(None),
-                   pedido_idioma: str = Form("pt"), envio: str = Form(""), envio_nome: str = Form("")):
+                   pedido_idioma: str = Form("pt"), envio: str = Form(""), envio_nome: str = Form(""),
+                   pedido_provedor: str = Form("ia"), req: Request = None):
     if not autorizado:
         return RedirectResponse("/?erro=autorizacao", 303)
     lid = novo_id()
@@ -417,7 +424,8 @@ async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = F
     it = {"id": lid, "criado": time.time(), "titulo": titulo or link or (arquivo.filename if arquivo else lid),
           "link": link.strip(), "idioma_pedido": idioma, "canal": canal, "etapa": "fila", "legendas": [],
           "editar_depois": destino == "editar", "pedido": destino if destino in ("legendar", "dublar") else "",
-          "pedido_idioma": pedido_idioma}
+          "pedido_idioma": pedido_idioma, "pedido_provedor": pedido_provedor if pedido_provedor in ("ia", "piper") else "piper",
+          "pedido_usuario": usuario(req) if req else None}
     up = UPL / re.sub(r"[^a-f0-9]", "", envio)[:32] if envio else None
     if up and up.is_file():  # 01/12: arquivo já subiu em pedaços paralelos (/api/envio)
         dest = pasta / f"video{(Path(envio_nome).suffix.lower() or '.mp4')[:6]}"
@@ -497,6 +505,12 @@ async def bib_estimar(req: Request, lid: str):
     d = await req.json()
     it = ler_item(lid)
     para, prov = d.get("para"), d.get("provedor")
+    if prov == "ia":
+        if not cfg_usuario(usuario(req)).get("eleven_chave"):
+            return {"erro": "Cadastre a sua chave da ElevenLabs em Configurações para dublar com IA."}
+        e = I.estimar_dublagem_ia(it.get("duracao", 0))
+        e["base"] = "cobrança por minuto de vídeo"
+        return e
     if prov == "eleven":
         cfg = cfg_usuario(usuario(req))
         if not (cfg.get("eleven_chave") and cfg.get("eleven_voz")):

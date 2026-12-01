@@ -3,6 +3,7 @@
 .pagina{max-width:1280px;margin:auto;padding:18px 16px 60px;display:grid;grid-template-columns:340px minmax(0,1fr);gap:18px;align-items:start}
 .importar{position:sticky;top:76px}
 .importar h2{font-size:20px;margin-bottom:4px}
+.importar .abas2 label{flex:1 1 45%}
 .abas2{display:flex;background:var(--c2);border-radius:999px;padding:4px;gap:4px;margin-top:12px}
 .abas2 label{flex:1;text-align:center;padding:8px;border-radius:999px;font-size:13px;font-weight:700;color:var(--mu);cursor:pointer}
 .abas2 input{display:none}.abas2 input:checked+span{color:#141a05}
@@ -63,7 +64,10 @@
    <div id="pedido-idioma" hidden>
     <label class="rot">Idioma da legenda / dublagem</label>
     <select name="pedido_idioma">{% for k,v in nomes.items() %}<option value="{{k}}"{% if k=='pt' %} selected{% endif %}>{{v}}</option>{% endfor %}</select>
-    <p class="mu" style="font-size:12px;margin:6px 0 0">Vai direto, sem passar pela edição: legenda sai gravada no vídeo (e o SRT); dublagem com voz Piper (grátis).</p>
+    <div id="pedido-voz" hidden><label class="rot">Dublagem</label>
+     <select name="pedido_provedor"><option value="ia">IA profissional (ElevenLabs: vozes originais clonadas, música e efeitos preservados) · pago</option><option value="piper">Voz Piper · grátis (robótica)</option></select>
+     <p class="mu" style="font-size:12px;margin:6px 0 0">{% if tem_eleven %}A dublagem IA é cobrada por minuto de vídeo na SUA conta ElevenLabs.{% else %}Para a dublagem IA, cadastre antes a sua chave da ElevenLabs em Configurações.{% endif %}</p></div>
+    <p class="mu" style="font-size:12px;margin:6px 0 0">Vai direto, sem passar pela edição. Legenda no padrão Netflix, gravada no vídeo (e o SRT).</p>
    </div>
    <input type="hidden" name="envio" value=""><input type="hidden" name="envio_nome" value="">
    <div id="envio-prog" class="mu" style="font-size:13px;margin-top:8px" hidden></div>
@@ -117,7 +121,7 @@
      </form>
      <form method="post" action="/biblioteca/{{ it.id }}/dublar" class="dublar" data-id="{{ it.id }}">
       <select name="para">{% for k,v in nomes.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
-      <select name="provedor"><option value="piper">Voz Piper · grátis</option><option value="eleven">ElevenLabs · pago</option></select>
+      <select name="provedor"><option value="ia">Dublagem IA (vozes originais, fundo preservado) · pago</option><option value="eleven">ElevenLabs voz única · pago</option><option value="piper">Voz Piper · grátis (robótica)</option></select>
       <input type="hidden" name="confirmo" value="">
       <button class="btn sec">Dublar</button>
      </form>
@@ -163,9 +167,9 @@
 {
 const modal=document.getElementById('custo'),txt=document.getElementById('custo-txt');let alvo=null;
 document.querySelectorAll('form.dublar').forEach(f=>f.addEventListener('submit',async e=>{
-  if(f.provedor.value!=='eleven'||f.confirmo.value)return;
+  if(f.provedor.value==='piper'||f.confirmo.value)return;
   e.preventDefault();
-  const r=await fetch('/api/biblioteca/'+f.dataset.id+'/estimar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({para:f.para.value,provedor:'eleven'})});
+  const r=await fetch('/api/biblioteca/'+f.dataset.id+'/estimar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({para:f.para.value,provedor:f.provedor.value})});
   const d=await r.json();
   if(d.erro){txt.textContent=d.erro;document.getElementById('custo-sim').hidden=true}
   else{txt.textContent=d.custo+' — '+d.base+'.';document.getElementById('custo-sim').hidden=false}
@@ -175,7 +179,12 @@ document.getElementById('custo-nao').onclick=()=>modal.classList.remove('on');
 document.getElementById('custo-sim').onclick=()=>{alvo.confirmo.value='1';alvo.submit()};
 /* 01/12: subida em pedaços de 8 MB, 4 ao mesmo tempo (link longo Brasil → Europa fica bem mais rápido); pedaço que falha vai de novo */
 const fi=document.querySelector('form[action="/importar"]');
-fi.querySelectorAll('input[name=destino]').forEach(r=>r.addEventListener('change',()=>{document.getElementById('pedido-idioma').hidden=!/legendar|dublar/.test(fi.destino.value)}));
+fi.querySelectorAll('input[name=destino]').forEach(r=>r.addEventListener('change',()=>{document.getElementById('pedido-idioma').hidden=!/legendar|dublar/.test(fi.destino.value);document.getElementById('pedido-voz').hidden=fi.destino.value!=='dublar'}));
+/* dublagem IA na subida: aviso de custo na janela do Rigel antes de enviar (regra: custo externo sempre avisado) */
+fi.addEventListener('submit',e=>{ if(fi.destino.value!=='dublar'||fi.pedido_provedor.value!=='ia'||fi.dataset.custoOk) return; e.preventDefault(); e.stopImmediatePropagation();
+  {% if tem_eleven %}txt.textContent='A dublagem IA é cobrada por minuto de vídeo na SUA conta ElevenLabs (o valor depende do seu plano). Seguir?'; document.getElementById('custo-sim').hidden=false;
+  {% else %}txt.textContent='Cadastre antes a sua chave da ElevenLabs em Configurações (menu do topo).'; document.getElementById('custo-sim').hidden=true;{% endif %}
+  alvo={confirmo:{},submit:()=>{fi.dataset.custoOk='1'; modal.classList.remove('on'); fi.requestSubmit();}}; modal.classList.add('on'); },true);
 fi.addEventListener('submit',async e=>{
   const arq=fi.arquivo.files[0]; if(!arq||fi.envio.value) return;
   e.preventDefault(); const bt=fi.querySelector('button'), pr=document.getElementById('envio-prog'); bt.disabled=true; pr.hidden=false; pr.textContent='Preparando o envio…';
