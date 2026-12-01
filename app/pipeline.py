@@ -533,11 +533,14 @@ def renderizar(arq, pasta: Path, cortes, duracao, look="docu", destino="playout"
     return saida, segs, dur_final
 
 
-def queimar_legenda(video: Path, srt: Path, saida: Path):
+POSICOES = {"baixo": (2, 20), "cima": (6, 20), "meio": (10, 0)}  # alinhamento SSA (o filtro usa a numeração antiga: 6 = topo, 10 = meio) e margem
+
+
+def queimar_legenda(video: Path, srt: Path, saida: Path, posicao="baixo"):
     """Legenda gravada na imagem (01/12): fonte clara com contorno, embaixo, tamanho para TV. Áudio sem mexer."""
     # estilo Netflix: sem serifa (Noto Sans: todas as escritas, com acentos), branco, contorno fino e sombra suave, centralizado embaixo
     est = ("FontName=Noto Sans,FontSize=17,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,"
-           "BorderStyle=1,Outline=1.1,Shadow=0.7,Alignment=2,MarginV=20,WrapStyle=2,Encoding=-1")
+           "BorderStyle=1,Outline=1.1,Shadow=0.7,Alignment=%d,MarginV=%d,WrapStyle=2,Encoding=-1" % POSICOES.get(posicao, POSICOES["baixo"]))
     caminho = str(srt).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video), "-vf", f"subtitles='{caminho}':force_style='{est}'",
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", "-c:a", "copy", "-movflags", "+faststart", str(saida)])

@@ -14,6 +14,9 @@ AJUDA = (
     "• cor docu · cor neutra · cor original\n"
     "• saída playout · saída youtube\n"
     "• melhora a imagem (SD com cara de HD) · sem realce\n"
+    "• legenda em inglês · traduz para português (grátis, gravada no vídeo)\n"
+    "• legenda em inglês em cima · no meio (posição)\n"
+    "• dubla em espanhol · dubla e legenda em espanhol (IA, paga: pede confirmação)\n"
     "• lista · desfaz · renderiza"
 )
 
@@ -152,5 +155,29 @@ def executar(job, frase):
         job["realce"] = True
         return ("Realce ligado: no render a imagem é limpa de ruído, ampliada para Full HD com lanczos e ganha nitidez "
                 "(melhora vídeo SD, mas não inventa detalhe que não existe). Diga “renderiza” para ver."), None
+    # 01/12: tradução pelo chat — legenda gravada (grátis) ou dublagem IA (paga, pede confirmação)
+    if re.search(r"\b(traduz\w*|traduc\w*|legend\w*|dubl\w*|versao em|em portugues|para (o )?portugues)", f):
+        from idiomas import NOMES
+        apelidos = {"pt": r"portugues|pt-?br|brasil|\bpt\b", "en": r"ingles|english|\ben\b", "es": r"espanhol|castelhano|\bes\b",
+                    "zh": r"chines|mandarim", "ja": r"japones", "ko": r"coreano", "ar": r"arabe", "he": r"hebraico"}
+        para = next((k for k, v in apelidos.items() if re.search(v, f)), None) or \
+            next((k for k, v in NOMES.items() if sem_acento(v).lower() in f), None)
+        if not para:
+            return "Para qual idioma? Ex.: “legenda em inglês” ou “dubla em espanhol”.", None
+        nome = NOMES.get(para, para)
+        pos = "cima" if re.search(r"\b(em cima|no topo|acima|superior)\b", f) else "meio" if re.search(r"\b(no meio|centro|central)\b", f) else "baixo"
+        onde = {"baixo": "embaixo", "cima": "em cima", "meio": "no meio"}[pos]
+        ambos = bool(re.search(r"\bdubl", f) and re.search(r"legend", f))
+        if re.search(r"\bdubl", f):
+            if re.search(r"\bconfirm", f):
+                return (f"{'Dublagem IA + legenda (' + onde + ')' if ambos else 'Dublagem IA'} em {nome} pedida. "
+                        "Aviso aqui com o link quando ficar pronta."), ("dublar", para, pos, "ambos" if ambos else "audio")
+            m = max(1, round(job["midia"]["duracao"] / 60))
+            return (f"Dublagem IA em {nome}{' + legenda ' + onde if ambos else ''}: vozes originais clonadas, música e efeitos preservados. "
+                    f"É cobrada por minuto ({m} min) na SUA conta ElevenLabs. Para seguir, escreva: "
+                    f"“confirma {'dublagem e legenda' if ambos else 'dublagem'} em {nome.lower()}{' ' + onde if ambos and pos != 'baixo' else ''}”."), None
+        return (f"Legenda em {nome}, {onde}, pedida (grátis, padrão Netflix, gravada no vídeo + SRT). Sai do vídeo ORIGINAL; "
+                f"aviso aqui com o link quando ficar pronta. Outras opções: “legenda em {nome.lower()} em cima”, "
+                f"“dubla em {nome.lower()}”, “dubla e legenda em {nome.lower()}”."), ("legendar", para, pos)
     return ("Não entendi esse comando. Escreva “ajuda” para ver a lista, "
             "ou ligue a conversa com IA para pedidos livres."), None

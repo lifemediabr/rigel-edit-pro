@@ -179,7 +179,8 @@ function exportar() {
 const CHIPS = {rapido: ["ajuda", "lista", "sem pausas", "corta os primeiros 10 segundos", "mantém todas as chamadas", "desfaz", "renderiza"],
                ia: ["Tem mais alguma chamada que você não marcou?", "Deixa o começo mais curto", "Resume o vídeo em 3 frases"]};
 function chat() {
-  const m = (J.chat || []).map(x => `<div class="msg ${x.de} ${x.modo === "ia" ? "ia" : ""}">${esc(x.texto)}${x.uso ? `<span class="uso">${esc(x.uso.modelo)} · ${x.uso.entrada}+${x.uso.saida} tokens cobrados na sua conta</span>` : ""}</div>`).join("");
+  const lk = t => esc(t).replace(/(\/(?:biblioteca|job)\/[A-Za-z0-9_.\-\/]+\.(?:mp4|srt|zip))/g, '<a href="$1" target="_blank" style="color:#B8E536;text-decoration:underline;font-weight:700">▶ abrir / ⬇ baixar</a>');
+  const m = (J.chat || []).map(x => `<div class="msg ${x.de} ${x.modo === "ia" ? "ia" : ""}">${lk(x.texto)}${x.uso ? `<span class="uso">${esc(x.uso.modelo)} · ${x.uso.entrada}+${x.uso.saida} tokens cobrados na sua conta</span>` : ""}</div>`).join("");
   const box = $("#msgs"), fim = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   /* 01/12: redesenha quando muda o CONTEÚDO (antes só a quantidade: o "…" nunca virava a resposta) */
   const ass = (J.chat || []).length + "|" + ((J.chat || []).slice(-1)[0] || {}).texto;

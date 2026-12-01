@@ -1,0 +1,24 @@
+{# 01/12 (Kennedy): o que traduzir (legenda, áudio ou os dois) e onde fica a legenda. pre = prefixo dos campos #}
+<div class="bloco-trad">
+ <label class="rot">Idioma</label>
+ <select name="{{ pre }}{{ 'idioma' if pre else 'para' }}">{% for k,v in nomes.items() %}<option value="{{k}}"{% if k=='pt' %} selected{% endif %}>{{v}}</option>{% endfor %}</select>
+ <label class="rot">O que</label>
+ <div class="abas2 trad-oque">
+  <label><input type="radio" data-oque name="{{ pre }}oque" value="legenda" checked><span>Só legenda</span></label>
+  <label><input type="radio" data-oque name="{{ pre }}oque" value="audio"><span>Só áudio</span></label>
+  <label><input type="radio" data-oque name="{{ pre }}oque" value="ambos"><span>Os dois</span></label>
+ </div>
+ <div class="so-legenda">
+  <label class="rot">Onde fica a legenda</label>
+  <div class="pos-leg">
+   <label><input type="radio" name="{{ pre }}posicao" value="cima"><span class="tela-mini"><i style="top:12%"></i></span><b>Em cima</b></label>
+   <label><input type="radio" name="{{ pre }}posicao" value="meio"><span class="tela-mini"><i style="top:44%"></i></span><b>No meio</b></label>
+   <label><input type="radio" name="{{ pre }}posicao" value="baixo" checked><span class="tela-mini"><i style="top:76%"></i></span><b>Embaixo</b><small>padrão Netflix</small></label>
+  </div>
+ </div>
+ <div class="so-audio" hidden>
+  <label class="rot">Voz</label>
+  <select name="{{ pre }}provedor"><option value="ia">IA profissional (vozes originais clonadas, música e efeitos preservados) · pago</option><option value="piper">Voz Piper · grátis (robótica)</option></select>
+  <p class="mu" style="font-size:12px;margin:6px 0 0">{% if tem_eleven %}A dublagem IA é cobrada por minuto na SUA conta ElevenLabs; o Rigel pede confirmação antes.{% else %}Para a dublagem IA, cadastre antes a sua chave da ElevenLabs em Configurações.{% endif %}</p>
+ </div>
+</div>

@@ -121,27 +121,77 @@ def tarefa_baixar(it):
     if it.get("editar_depois"):
         criar_job_de_item(it, it["versoes"][0]["arquivo"])
     # 01/12: escolhido na subida — só legenda ou só dublagem, direto (sem passar pela edição)
-    if it.get("pedido") == "legendar":
-        fila_rapida.put(("traduzir", it["id"], it.get("pedido_idioma") or "pt", True))
-    elif it.get("pedido") == "dublar":
-        fila_rapida.put(("dublar", it["id"], it.get("pedido_idioma") or "pt", it.get("pedido_provedor") or "piper", it.get("pedido_usuario")))
+    if it.get("pedido") == "traduzir":
+        fila_rapida.put(("pacote", it["id"], it.get("pedido_idioma") or "pt", it.get("pedido_oque") or "legenda",
+                         it.get("pedido_provedor") or "piper", it.get("pedido_posicao") or "baixo", it.get("pedido_usuario")))
 
 
-def tarefa_traduzir(it, para, queimar=False):
+def _reusar_transcricao(it):
+    """Se o editor já transcreveu este vídeo, a biblioteca usa a mesma transcrição (não transcreve 2 vezes)."""
+    dest = BIB / it["id"] / "transcricao.json"
+    if dest.exists():
+        return
+    for j in lista_jobs():
+        f = JOBS / j["id"] / "transcricao.json"
+        if j.get("item") == it["id"] and j.get("arquivo") == it.get("arquivo") and f.exists():
+            shutil.copy(f, dest)
+            return
+
+
+def _avisar_editor(it, nome, arquivo):
+    """01/12: quando a legenda/dublagem fica pronta, avisa no chat do editor desse vídeo, com o link de baixar."""
+    url = f"/biblioteca/{it['id']}/arquivo/{Path(arquivo).name}"
+    for j in lista_jobs():
+        if j.get("item") == it["id"]:
+            with TRAVA:
+                x = ler_job(j["id"])
+                x.setdefault("chat", []).append({"de": "rigel", "modo": "rapido", "texto":
+                    f"Pronto: {nome}. Assistir ou baixar: {url} (também na Biblioteca, em Idiomas e arquivos)."})
+                gravar_job(x)
+
+
+def tarefa_pacote(it, para, oque, provedor, posicao, usuario):
+    """01/12: tradução escolhida pelo Kennedy — só legenda, só áudio dublado, ou os dois (áudio dublado + legenda gravada)."""
+    if oque == "legenda":
+        return tarefa_traduzir(it, para, True, posicao)
+    tarefa_dublar(it, para, provedor, usuario)
+    if oque != "ambos":
+        return
+    it = ler_item(it["id"])
+    dub = next((v for v in reversed(it["versoes"]) if v["nome"].startswith(f"Dublado {I.NOMES.get(para, para)}")), None)
+    if not dub:
+        raise RuntimeError("A dublagem não gerou o vídeo.")
+    it["etapa"] = "legendando"; gravar_item(it)
+    srt = I.legenda_no_idioma(it, BIB / it["id"], para, MODELO)
+    saida = BIB / it["id"] / f"dublado-legendado.{para}.mp4"
+    P.queimar_legenda(Path(dub["arquivo"]), srt, saida, posicao)
+    nome = f"Dublado + legendado {I.NOMES.get(para, para)}"
+    it["versoes"] = [v for v in it["versoes"] if v["arquivo"] != str(saida)] + [{"nome": nome, "arquivo": str(saida)}]
+    it["etapa"] = "pronto"; gravar_item(it)
+    _avisar_editor(it, nome, saida)
+
+
+def tarefa_traduzir(it, para, queimar=False, posicao="baixo"):
     it["etapa"] = "traduzindo"; gravar_item(it)
+    _reusar_transcricao(it)
     srt = I.legenda_no_idioma(it, BIB / it["id"], para, MODELO)
     if queimar:  # legenda gravada no vídeo (nova versão na biblioteca)
         it["etapa"] = "legendando"; gravar_item(it)
         saida = BIB / it["id"] / f"legendado.{para}.mp4"
-        P.queimar_legenda(Path(it["arquivo"]), srt, saida)
+        P.queimar_legenda(Path(it["arquivo"]), srt, saida, posicao)
         nome = f"Legendado {I.NOMES.get(para, para)}"
         it["versoes"] = [v for v in it["versoes"] if v["arquivo"] != str(saida)] + [{"nome": nome, "arquivo": str(saida)}]
+        it["etapa"] = "pronto"; gravar_item(it)
+        _avisar_editor(it, nome, saida)
+        return
     it["etapa"] = "pronto"; gravar_item(it)
+    _avisar_editor(it, f"legenda {I.NOMES.get(para, para)} (SRT)", srt)
 
 
 def tarefa_dublar(it, para, provedor, usuario):
     pasta = BIB / it["id"]
     it["etapa"] = "dublando"; it["progresso"] = 0; gravar_item(it)
+    _reusar_transcricao(it)
 
     def prog(p):
         it["progresso"] = round(p); gravar_item(it)
@@ -149,6 +199,7 @@ def tarefa_dublar(it, para, provedor, usuario):
         saida = I.dublar_ia(Path(it["arquivo"]), para, pasta, cfg_usuario(usuario), it.get("idioma_audio") or "", prog)
         it["versoes"] = [v for v in it["versoes"] if v["arquivo"] != str(saida)] + [{"nome": f"Dublado {I.NOMES.get(para, para)} (IA)", "arquivo": str(saida)}]
         it["etapa"] = "pronto"; it["progresso"] = 100; gravar_item(it)
+        _avisar_editor(it, f"Dublado {I.NOMES.get(para, para)} (IA)", saida)
         return
     srt = I.legenda_no_idioma(it, pasta, para, MODELO)
     gravar_item(it)
@@ -157,6 +208,7 @@ def tarefa_dublar(it, para, provedor, usuario):
     nome = f"Dublado {I.NOMES.get(para, para)} ({'Piper' if provedor == 'piper' else 'ElevenLabs'})"
     it["versoes"] = [v for v in it["versoes"] if v["arquivo"] != str(saida)] + [{"nome": nome, "arquivo": str(saida)}]
     it["etapa"] = "pronto"; it["progresso"] = 100; gravar_item(it)
+    _avisar_editor(it, nome, saida)
 
 
 def tarefa_analisar(job):
@@ -243,16 +295,17 @@ def tarefa_clipes(job):
 def trabalhador(f):
     while True:
         tipo, ident, *extra = f.get()
-        alvo = ler_item(ident) if tipo in ("baixar", "traduzir", "dublar") else ler_job(ident)
+        alvo = ler_item(ident) if tipo in ("baixar", "traduzir", "dublar", "pacote") else ler_job(ident)
         if not alvo:
             continue
         try:
             {"baixar": lambda: tarefa_baixar(alvo), "traduzir": lambda: tarefa_traduzir(alvo, *extra),
+             "pacote": lambda: tarefa_pacote(alvo, *extra),
              "dublar": lambda: tarefa_dublar(alvo, *extra), "analisar": lambda: tarefa_analisar(alvo),
              "renderizar": lambda: tarefa_render(alvo), "clipes": lambda: tarefa_clipes(alvo)}[tipo]()
         except Exception as e:
             traceback.print_exc()
-            if tipo in ("baixar", "traduzir", "dublar"):
+            if tipo in ("baixar", "traduzir", "dublar", "pacote"):
                 alvo.update(etapa="erro", erro=str(e)[:1200]); gravar_item(alvo)
             elif tipo == "clipes":
                 mexer_job(ident, clipes="erro", erro_clipes=str(e)[:600])
@@ -433,7 +486,8 @@ async def config_salvar(req: Request):
 async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = Form(""), canal: str = Form("Raíces"),
                    destino: str = Form("biblioteca"), autorizado: str = Form(""), arquivo: UploadFile | None = File(None),
                    pedido_idioma: str = Form("pt"), envio: str = Form(""), envio_nome: str = Form(""),
-                   pedido_provedor: str = Form("ia"), req: Request = None):
+                   pedido_provedor: str = Form("ia"), pedido_oque: str = Form("legenda"), pedido_posicao: str = Form("baixo"),
+                   req: Request = None):
     if not autorizado:
         return RedirectResponse("/?erro=autorizacao", 303)
     lid = novo_id()
@@ -441,7 +495,9 @@ async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = F
     pasta.mkdir(parents=True)
     it = {"id": lid, "criado": time.time(), "titulo": titulo or link or (arquivo.filename if arquivo else lid),
           "link": link.strip(), "idioma_pedido": idioma, "canal": canal, "etapa": "fila", "legendas": [],
-          "editar_depois": destino == "editar", "pedido": destino if destino in ("legendar", "dublar") else "",
+          "editar_depois": destino == "editar", "pedido": "traduzir" if destino == "traduzir" else "",
+          "pedido_oque": pedido_oque if pedido_oque in ("legenda", "audio", "ambos") else "legenda",
+          "pedido_posicao": pedido_posicao if pedido_posicao in P.POSICOES else "baixo",
           "pedido_idioma": pedido_idioma, "pedido_provedor": pedido_provedor if pedido_provedor in ("ia", "piper") else "piper",
           "pedido_usuario": usuario(req) if req else None}
     up = UPL / re.sub(r"[^a-f0-9]", "", envio)[:32] if envio else None
@@ -513,8 +569,14 @@ def bib_editar(lid: str, versao: int = Form(0)):
 
 
 @app.post("/biblioteca/{lid}/traduzir")
-def bib_traduzir(lid: str, para: str = Form(...), queimar: str = Form("")):
-    fila_rapida.put(("traduzir", lid, para, bool(queimar)))
+def bib_traduzir(req: Request, lid: str, para: str = Form(...), queimar: str = Form(""), oque: str = Form(""),
+                 posicao: str = Form("baixo"), provedor: str = Form("piper"), confirmo: str = Form("")):
+    if oque in ("audio", "ambos"):
+        if provedor != "piper" and not confirmo:
+            return RedirectResponse("/#biblioteca", 303)
+        fila_rapida.put(("pacote", lid, para, oque, provedor, posicao if posicao in P.POSICOES else "baixo", usuario(req)))
+    else:
+        fila_rapida.put(("traduzir", lid, para, bool(queimar) or oque == "legenda", posicao if posicao in P.POSICOES else "baixo"))
     return RedirectResponse("/#biblioteca", 303)
 
 
@@ -665,6 +727,14 @@ async def api_mensagem(jid: str, req: Request):
         for k in ("cortes", "usar_silencios", "look", "destino", "historico", "chat"):
             if k in job:
                 novo[k] = job[k]
+        if isinstance(acao, tuple) and novo.get("item"):  # 01/12: legenda/dublagem pedida no chat do editor
+            if acao[0] == "legendar":
+                fila_rapida.put(("traduzir", novo["item"], acao[1], True, acao[2]))
+            elif acao[0] == "dublar":
+                if cfg_usuario(usuario(req)).get("eleven_chave"):
+                    fila_rapida.put(("pacote", novo["item"], acao[1], acao[3], "ia", acao[2], usuario(req)))
+                else:
+                    novo["chat"][-1]["texto"] = "Para a dublagem IA, cadastre antes a sua chave da ElevenLabs em Configurações (menu do topo). Nada foi cobrado."
         if acao == "renderizar" and novo["etapa"] not in ("fila", "renderizando"):
             novo["etapa"] = "fila"
             fila.put(("renderizar", jid))

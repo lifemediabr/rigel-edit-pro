@@ -4,6 +4,14 @@
 .importar{position:sticky;top:76px}
 .importar h2{font-size:20px;margin-bottom:4px}
 .importar .abas2 label{flex:1 1 45%}
+.trad-oque label{flex:1 1 30%!important}
+.pos-leg{display:flex;gap:8px;margin-top:4px}
+.pos-leg label{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;padding:8px 4px;border-radius:12px;border:1px solid #2C3147;background:#181B29;font-size:12px;text-align:center}
+.pos-leg input{position:absolute;opacity:0;pointer-events:none}
+.pos-leg label:has(input:checked){border-color:#B8E536;box-shadow:0 0 0 1px #B8E536 inset}
+.pos-leg small{color:var(--mu);font-size:10px}
+.tela-mini{position:relative;width:64px;height:36px;border-radius:5px;background:linear-gradient(135deg,#2a3150,#141827);display:block}
+.tela-mini i{position:absolute;left:14%;right:14%;height:5px;border-radius:2px;background:#F6F3EC}
 .abas2{display:flex;background:var(--c2);border-radius:999px;padding:4px;gap:4px;margin-top:12px}
 .abas2 label{flex:1;text-align:center;padding:8px;border-radius:999px;font-size:13px;font-weight:700;color:var(--mu);cursor:pointer}
 .abas2 input{display:none}.abas2 input:checked+span{color:#141a05}
@@ -58,16 +66,10 @@
    <div class="abas2" style="flex-wrap:wrap">
     <label><input type="radio" name="destino" value="biblioteca" checked><span>Só guardar</span></label>
     <label><input type="radio" name="destino" value="editar"><span>Editar</span></label>
-    <label><input type="radio" name="destino" value="legendar"><span>Só legendar</span></label>
-    <label><input type="radio" name="destino" value="dublar"><span>Só dublar</span></label>
+    <label><input type="radio" name="destino" value="traduzir"><span>Traduzir</span></label>
    </div>
    <div id="pedido-idioma" hidden>
-    <label class="rot">Idioma da legenda / dublagem</label>
-    <select name="pedido_idioma">{% for k,v in nomes.items() %}<option value="{{k}}"{% if k=='pt' %} selected{% endif %}>{{v}}</option>{% endfor %}</select>
-    <div id="pedido-voz" hidden><label class="rot">Dublagem</label>
-     <select name="pedido_provedor"><option value="ia">IA profissional (ElevenLabs: vozes originais clonadas, música e efeitos preservados) · pago</option><option value="piper">Voz Piper · grátis (robótica)</option></select>
-     <p class="mu" style="font-size:12px;margin:6px 0 0">{% if tem_eleven %}A dublagem IA é cobrada por minuto de vídeo na SUA conta ElevenLabs.{% else %}Para a dublagem IA, cadastre antes a sua chave da ElevenLabs em Configurações.{% endif %}</p></div>
-    <p class="mu" style="font-size:12px;margin:6px 0 0">Vai direto, sem passar pela edição. Legenda no padrão Netflix, gravada no vídeo (e o SRT).</p>
+    {% set pre = 'pedido_' %}{% include "_traduzir.html" %}
    </div>
    <input type="hidden" name="envio" value=""><input type="hidden" name="envio_nome" value="">
    <div id="envio-prog" class="mu" style="font-size:13px;margin-top:8px" hidden></div>
@@ -114,16 +116,10 @@
     {% if it.versoes %}
     <details class="mais">
      <summary>Idiomas e arquivos</summary>
-     <form method="post" action="/biblioteca/{{ it.id }}/traduzir">
-      <select name="para">{% for k,v in nomes.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
-      <label class="mu" style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" name="queimar" value="1">no vídeo</label>
-      <button class="btn sec">Legenda traduzida · grátis</button>
-     </form>
-     <form method="post" action="/biblioteca/{{ it.id }}/dublar" class="dublar" data-id="{{ it.id }}">
-      <select name="para">{% for k,v in nomes.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
-      <select name="provedor"><option value="ia">Dublagem IA (vozes originais, fundo preservado) · pago</option><option value="eleven">ElevenLabs voz única · pago</option><option value="piper">Voz Piper · grátis (robótica)</option></select>
+     <form method="post" action="/biblioteca/{{ it.id }}/traduzir" class="dublar trad" data-id="{{ it.id }}">
+      {% set pre = '' %}{% include "_traduzir.html" %}
       <input type="hidden" name="confirmo" value="">
-      <button class="btn sec">Dublar</button>
+      <p style="margin:8px 0 0"><button class="btn sec" style="width:100%">Traduzir</button></p>
      </form>
      <div class="links">
       {% for v in it.versoes %}<a href="/biblioteca/{{ it.id }}/arquivo/{{ v.arquivo.split('/')[-1] }}" download>⬇ {{ v.nome }}</a>{% endfor %}
@@ -167,7 +163,7 @@
 {
 const modal=document.getElementById('custo'),txt=document.getElementById('custo-txt');let alvo=null;
 document.querySelectorAll('form.dublar').forEach(f=>f.addEventListener('submit',async e=>{
-  if(f.provedor.value==='piper'||f.confirmo.value)return;
+  if(f.provedor.value==='piper'||f.confirmo.value||(f.oque&&f.oque.value==='legenda'))return;
   e.preventDefault();
   const r=await fetch('/api/biblioteca/'+f.dataset.id+'/estimar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({para:f.para.value,provedor:f.provedor.value})});
   const d=await r.json();
@@ -177,11 +173,15 @@ document.querySelectorAll('form.dublar').forEach(f=>f.addEventListener('submit',
 }));
 document.getElementById('custo-nao').onclick=()=>modal.classList.remove('on');
 document.getElementById('custo-sim').onclick=()=>{alvo.confirmo.value='1';alvo.submit()};
+/* 01/12: bloco Traduzir — mostra só o que vale para a escolha (legenda, áudio ou os dois) */
+document.querySelectorAll('.bloco-trad').forEach(b=>{ const f=()=>{ const o=b.querySelector('[data-oque]:checked').value;
+  b.querySelector('.so-legenda').hidden=o==='audio'; b.querySelector('.so-audio').hidden=o==='legenda'; };
+  b.querySelectorAll('[data-oque]').forEach(r=>r.addEventListener('change',f)); f(); });
 /* 01/12: subida em pedaços de 8 MB, 4 ao mesmo tempo (link longo Brasil → Europa fica bem mais rápido); pedaço que falha vai de novo */
 const fi=document.querySelector('form[action="/importar"]');
-fi.querySelectorAll('input[name=destino]').forEach(r=>r.addEventListener('change',()=>{document.getElementById('pedido-idioma').hidden=!/legendar|dublar/.test(fi.destino.value);document.getElementById('pedido-voz').hidden=fi.destino.value!=='dublar'}));
+fi.querySelectorAll('input[name=destino]').forEach(r=>r.addEventListener('change',()=>{document.getElementById('pedido-idioma').hidden=fi.destino.value!=='traduzir'}));
 /* dublagem IA na subida: aviso de custo na janela do Rigel antes de enviar (regra: custo externo sempre avisado) */
-fi.addEventListener('submit',e=>{ if(fi.destino.value!=='dublar'||fi.pedido_provedor.value!=='ia'||fi.dataset.custoOk) return; e.preventDefault(); e.stopImmediatePropagation();
+fi.addEventListener('submit',e=>{ if(fi.destino.value!=='traduzir'||fi.pedido_oque.value==='legenda'||fi.pedido_provedor.value!=='ia'||fi.dataset.custoOk) return; e.preventDefault(); e.stopImmediatePropagation();
   {% if tem_eleven %}txt.textContent='A dublagem IA é cobrada por minuto de vídeo na SUA conta ElevenLabs (o valor depende do seu plano). Seguir?'; document.getElementById('custo-sim').hidden=false;
   {% else %}txt.textContent='Cadastre antes a sua chave da ElevenLabs em Configurações (menu do topo).'; document.getElementById('custo-sim').hidden=true;{% endif %}
   alvo={confirmo:{},submit:()=>{fi.dataset.custoOk='1'; modal.classList.remove('on'); fi.requestSubmit();}}; modal.classList.add('on'); },true);
