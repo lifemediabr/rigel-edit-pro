@@ -59,9 +59,10 @@
    <label class="rot">Link</label><input type="url" name="link" placeholder="https://…">
    <label class="rot">ou arquivo</label><input type="file" name="arquivo" accept="video/*" style="font-size:13px;color:var(--mu)">
    <label class="rot">Título (opcional)</label><input type="text" name="titulo">
-   <label class="rot">Idioma preferido do áudio e da legenda</label>
-   <select name="idioma"><option value="">Original do vídeo</option>{% for k,v in nomes.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
-   <p class="mu" style="font-size:12px;margin:6px 0 0">Se o vídeo tiver faixa ou legenda nesse idioma, baixa junto (grátis).</p>
+   <label class="rot">Áudio no idioma (dublagem do YouTube)</label>
+   <select name="idioma" id="idioma-yt"><option value="">Original do vídeo</option>{% for k,v in nomes.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
+   <p class="mu" style="font-size:12px;margin:6px 0 0">Se o YouTube tiver áudio (inclusive a dublagem automática dele) ou legenda nesse idioma, já baixa assim (grátis). O cartão do vídeo diz se veio.</p>
+   <label class="check" id="dub-faltar" hidden style="font-size:13px"><input type="checkbox" name="dublar_se_faltar" value="1" checked> Se o YouTube não tiver, dublar no Rigel (grátis)</label>
    <label class="rot">O que fazer</label>
    <div class="abas2" style="flex-wrap:wrap">
     <label><input type="radio" name="destino" value="biblioteca" checked><span>Só guardar</span></label>
@@ -104,6 +105,7 @@
       {% for l in it.legendas %}<span class="pilula">Legenda {{ l.idioma }}</span>{% endfor %}
       {% if it.versoes and it.versoes|length > 1 %}<span class="pilula rosa">{{ it.versoes|length - 1 }} dublagem</span>{% endif %}
      </div>
+     {% if it.aviso_audio %}<div class="mu" style="font-size:12px;margin:4px 0;color:{{ '#B8E536' if '✓' in it.aviso_audio else '#FFC83D' }}">{{ it.aviso_audio }}</div>{% endif %}
      {% if it.etapa == 'erro' %}<div class="aviso" style="font-size:13px">{{ it.erro }}</div>{% endif %}
      {% if it.versoes %}
      <form class="acoes" method="post" action="/biblioteca/{{ it.id }}/editar">
@@ -173,6 +175,7 @@ document.querySelectorAll('form.dublar').forEach(f=>f.addEventListener('submit',
 }));
 document.getElementById('custo-nao').onclick=()=>modal.classList.remove('on');
 document.getElementById('custo-sim').onclick=()=>{alvo.confirmo.value='1';alvo.submit()};
+{const sy=document.getElementById('idioma-yt'),dc=document.getElementById('dub-faltar'); if(sy&&dc){const f=()=>dc.hidden=!sy.value; sy.addEventListener('change',f); f();}}
 /* 01/12: bloco Traduzir — mostra só o que vale para a escolha (legenda, áudio ou os dois) */
 document.querySelectorAll('.bloco-trad').forEach(b=>{ const f=()=>{ const o=b.querySelector('[data-oque]:checked').value;
   b.querySelector('.so-legenda').hidden=o==='audio'; b.querySelector('.so-audio').hidden=o==='legenda'; };

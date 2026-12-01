@@ -117,6 +117,19 @@ def tarefa_baixar(it):
     if not (pasta / "video.jpg").exists():
         P.quadro(Path(it["arquivo"]), min(5, m["duracao"] / 3), pasta / "video.jpg")
     it.setdefault("versoes", [{"nome": "Original", "arquivo": it["arquivo"]}])
+    # 01/12: áudio no idioma pedido (dublagem automática do YouTube) — diz claramente se veio ou não
+    ped = (it.get("idioma_pedido") or "").lower()
+    if ped and it.get("link"):
+        veio = (it.get("idioma_audio") or "").lower()
+        nome = I.NOMES.get(ped, ped)
+        if veio.startswith(ped):
+            it["aviso_audio"] = f"Áudio em {nome}: faixa do YouTube ✓"
+        else:
+            orig = I.NOMES.get(veio.split("-")[0], veio) if veio else "idioma original"
+            it["aviso_audio"] = f"O YouTube não tem áudio em {nome} neste vídeo: veio o original ({orig})."
+            if it.get("dublar_se_faltar"):
+                it["aviso_audio"] += " Dublando no Rigel (grátis)…"
+                fila_rapida.put(("pacote", it["id"], ped, "audio", "gratis", "baixo", it.get("pedido_usuario")))
     it["etapa"] = "pronto"; gravar_item(it)
     if it.get("editar_depois"):
         criar_job_de_item(it, it["versoes"][0]["arquivo"])
@@ -493,7 +506,7 @@ async def config_salvar(req: Request):
 async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = Form(""), canal: str = Form("Raíces"),
                    destino: str = Form("biblioteca"), autorizado: str = Form(""), arquivo: UploadFile | None = File(None),
                    pedido_idioma: str = Form("pt"), envio: str = Form(""), envio_nome: str = Form(""),
-                   pedido_provedor: str = Form("gratis"), pedido_oque: str = Form("legenda"), pedido_posicao: str = Form("baixo"),
+                   pedido_provedor: str = Form("gratis"), dublar_se_faltar: str = Form(""), pedido_oque: str = Form("legenda"), pedido_posicao: str = Form("baixo"),
                    req: Request = None):
     if not autorizado:
         return RedirectResponse("/?erro=autorizacao", 303)
@@ -506,7 +519,7 @@ async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = F
           "pedido_oque": pedido_oque if pedido_oque in ("legenda", "audio", "ambos") else "legenda",
           "pedido_posicao": pedido_posicao if pedido_posicao in P.POSICOES else "baixo",
           "pedido_idioma": pedido_idioma, "pedido_provedor": pedido_provedor if pedido_provedor in ("ia", "gratis", "piper") else "gratis",
-          "pedido_usuario": usuario(req) if req else None}
+          "pedido_usuario": usuario(req) if req else None, "dublar_se_faltar": bool(dublar_se_faltar)}
     up = UPL / re.sub(r"[^a-f0-9]", "", envio)[:32] if envio else None
     if up and up.is_file():  # 01/12: arquivo já subiu em pedaços paralelos (/api/envio)
         dest = pasta / f"video{(Path(envio_nome).suffix.lower() or '.mp4')[:6]}"
