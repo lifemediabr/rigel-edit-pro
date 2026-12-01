@@ -16,7 +16,8 @@ AJUDA = (
     "• melhora a imagem (SD com cara de HD) · sem realce\n"
     "• legenda em inglês · traduz para português (grátis, gravada no vídeo)\n"
     "• legenda em inglês em cima · no meio (posição)\n"
-    "• dubla em espanhol · dubla e legenda em espanhol (IA, paga: pede confirmação)\n"
+    "• dubla em espanhol (grátis) · dubla e legenda em espanhol\n"
+    "• dubla em espanhol com a voz original (paga: pede confirmação)\n"
     "• lista · desfaz · renderiza"
 )
 
@@ -169,13 +170,19 @@ def executar(job, frase):
         onde = {"baixo": "embaixo", "cima": "em cima", "meio": "no meio"}[pos]
         ambos = bool(re.search(r"\bdubl", f) and re.search(r"legend", f))
         if re.search(r"\bdubl", f):
+            paga = bool(re.search(r"\b(paga|pago|ia|elevenlabs|voz original|clonad\w*|profissional)\b", f))
+            oque = "ambos" if ambos else "audio"
+            extra = (" + legenda " + onde) if ambos else ""
+            if not paga:
+                return (f"Dublagem GRÁTIS em {nome}{extra} pedida: voz neural natural (masculina/feminina como no original), "
+                        "música e efeitos preservados. Vídeo longo leva tempo; aviso aqui com o link quando ficar pronta. "
+                        f"Para a voz original clonada (paga): “dubla em {nome.lower()} com a voz original”."), ("dublar", para, pos, oque, "gratis")
             if re.search(r"\bconfirm", f):
-                return (f"{'Dublagem IA + legenda (' + onde + ')' if ambos else 'Dublagem IA'} em {nome} pedida. "
-                        "Aviso aqui com o link quando ficar pronta."), ("dublar", para, pos, "ambos" if ambos else "audio")
+                return f"Dublagem PAGA (voz original) em {nome}{extra} pedida. Aviso aqui com o link quando ficar pronta.", ("dublar", para, pos, oque, "ia")
             m = max(1, round(job["midia"]["duracao"] / 60))
-            return (f"Dublagem IA em {nome}{' + legenda ' + onde if ambos else ''}: vozes originais clonadas, música e efeitos preservados. "
-                    f"É cobrada por minuto ({m} min) na SUA conta ElevenLabs. Para seguir, escreva: "
-                    f"“confirma {'dublagem e legenda' if ambos else 'dublagem'} em {nome.lower()}{' ' + onde if ambos and pos != 'baixo' else ''}”."), None
+            return (f"Dublagem PAGA em {nome}{extra}: a voz ORIGINAL clonada (ElevenLabs), trilha preservada. Cobrada por minuto "
+                    f"({m} min) na SUA conta ElevenLabs. Para seguir, escreva: “confirma dublagem paga em {nome.lower()}”. "
+                    f"Grátis: “dubla em {nome.lower()}”."), None
         return (f"Legenda em {nome}, {onde}, pedida (grátis, padrão Netflix, gravada no vídeo + SRT). Sai do vídeo ORIGINAL; "
                 f"aviso aqui com o link quando ficar pronta. Outras opções: “legenda em {nome.lower()} em cima”, "
                 f"“dubla em {nome.lower()}”, “dubla e legenda em {nome.lower()}”."), ("legendar", para, pos)

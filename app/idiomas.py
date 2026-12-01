@@ -1,6 +1,6 @@
 """Idiomas: legenda traduzida (grátis, Argos local) e dublagem em voice-over
 (Piper grátis, local) ou ElevenLabs (pago, com a chave do próprio usuário)."""
-import json, math, subprocess, urllib.request, urllib.error, wave
+import json, math, os, subprocess, urllib.request, urllib.error, wave
 from pathlib import Path
 
 import pipeline as P
@@ -72,6 +72,126 @@ def estimar(cues, provedor, modelo="eleven_multilingual_v2"):
     cred = math.ceil(chars * CREDITO_POR_CARACTERE.get(modelo, 1.0))
     return {"caracteres": chars, "creditos": cred,
             "custo": f"Cerca de {cred:,} créditos ElevenLabs na SUA conta ({chars:,} caracteres) [A VALIDAR no seu plano]".replace(",", ".")}
+
+
+# ---------------------------------------------------------------- dublagem GRÁTIS realista (01/12)
+# Kokoro-82M (Apache 2.0, uso comercial livre): voz neural natural, roda no servidor. Demucs (MIT): separa voz x trilha,
+# para a música e os efeitos do original continuarem por baixo da voz dublada. Voz masculina/feminina pela voz original.
+KOKORO_LANG = {"en": "a", "es": "e", "fr": "f", "hi": "h", "it": "i", "ja": "j", "pt": "p", "zh": "z"}
+KOKORO_VOZ = {"pt": ("pm_alex", "pf_dora"), "en": ("am_michael", "af_heart"), "es": ("em_alex", "ef_dora"),
+              "fr": ("ff_siwis", "ff_siwis"), "it": ("im_nicola", "if_sara"), "hi": ("hm_omega", "hf_alpha"),
+              "ja": ("jm_kumo", "jf_alpha"), "zh": ("zm_yunjian", "zf_xiaobei")}
+_KP = {}
+
+
+def _tts_kokoro(texto, idioma, destino: Path, feminina=False):
+    import numpy as np, soundfile as sf
+    from kokoro import KPipeline
+    lc = KOKORO_LANG[idioma]
+    pipe = _KP.get(lc) or KPipeline(lang_code=lc)
+    _KP[lc] = pipe
+    voz = KOKORO_VOZ[idioma][1 if feminina else 0]
+    partes = [np.asarray(a, dtype="float32") for _, _, a in pipe(texto, voice=voz, speed=1.0) if a is not None]
+    sf.write(str(destino), np.concatenate(partes) if partes else np.zeros(2400, "float32"), 24000)
+
+
+def _feminina(wav16k, a, b):
+    """Voz do trecho original é feminina? (frequência fundamental mediana > 165 Hz)."""
+    import numpy as np
+    try:
+        import soundfile as sf
+        x, sr = sf.read(str(wav16k), start=int(a * 16000), stop=int(b * 16000), dtype="float32")
+    except Exception:
+        return False
+    if len(x) < 1600:
+        return False
+    f0 = []
+    for i in range(0, len(x) - 640, 320):
+        q = x[i:i + 640] - x[i:i + 640].mean()
+        if np.sqrt((q * q).mean()) < 0.01:
+            continue
+        c = np.correlate(q, q, "full")[639:]
+        lo, hi = 16000 // 350, 16000 // 70
+        k = lo + int(np.argmax(c[lo:hi]))
+        if c[k] > 0.3 * c[0]:
+            f0.append(16000 / k)
+    return bool(f0) and float(np.median(f0)) > 165
+
+
+def _separar_trilha(video: Path, tmp: Path):
+    """Demucs: devolve (trilha sem voz, voz original 16 kHz). Sem Demucs: (None, voz 16 kHz do áudio todo)."""
+    wav = tmp / "orig.wav"
+    P.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video), "-vn", "-ac", "2", "-ar", "44100", str(wav)])
+    trilha, voz = None, wav
+    try:
+        P.run(["python3", "-m", "demucs", "--two-stems=vocals", "-n", "htdemucs", "-j", str(max(1, (os.cpu_count() or 2) // 2)),
+               "-o", str(tmp / "sep"), str(wav)])
+        d = next((tmp / "sep").rglob("no_vocals.wav"))
+        trilha, voz = d, d.parent / "vocals.wav"
+    except Exception:
+        pass
+    v16 = tmp / "voz16k.wav"
+    P.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(voz), "-ac", "1", "-ar", "16000", str(v16)])
+    return trilha, v16
+
+
+def dublar_gratis(video: Path, cues, idioma, pasta: Path, dir_vozes: Path, progresso=None):
+    import numpy as np, soundfile as sf
+    tmp = pasta / f"dubgr_{idioma}"
+    tmp.mkdir(exist_ok=True)
+    if progresso:
+        progresso(3)
+    trilha, v16 = _separar_trilha(video, tmp)  # o mais demorado (Demucs em CPU)
+    if progresso:
+        progresso(35)
+    dur = _dur(video)
+    sr = 48000
+    mix = np.zeros(int((dur + 5) * sr), "float32")
+    for i, (a, b, txt) in enumerate(cues):
+        bruto = tmp / f"{i:04d}.wav"
+        if not bruto.exists():
+            if idioma in KOKORO_LANG:
+                _tts_kokoro(txt, idioma, bruto, _feminina(v16, a, b))
+            else:  # idioma sem voz Kokoro: Piper
+                _tts_piper(txt, idioma, bruto, dir_vozes)
+        janela = (cues[i + 1][0] if i + 1 < len(cues) else b + 2) - a
+        vel = min(1.25, max(1.0, _dur(bruto) / max(janela + 0.25, 0.5)))  # no máximo 25% mais rápido (soa natural)
+        pronto = tmp / f"{i:04d}_48.wav"
+        P.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(bruto), "-af", f"atempo={vel:.3f},aresample={sr}", "-ac", "1", str(pronto)])
+        x, _ = sf.read(str(pronto), dtype="float32")
+        ini = int(a * sr)
+        fim = min(len(mix), ini + len(x))
+        mix[ini:fim] += x[:fim - ini]
+        if progresso:
+            progresso(35 + i / max(1, len(cues)) * 60)
+    voz = tmp / "voz.wav"
+    sf.write(str(voz), mix, sr)
+    saida = pasta / f"video.dubgr-{idioma}.mp4"
+    if trilha:  # trilha original (música/efeitos) inteira + voz dublada
+        filtro = (f"[1:a]aresample={sr},volume=1.0[t];[2:a]aresample={sr},loudnorm=I=-16:TP=-2,pan=stereo|c0=c0|c1=c0[v];"
+                  "[t][v]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95[a]")
+        ins = ["-i", str(video), "-i", str(trilha), "-i", str(voz)]
+    else:  # sem separação: original baixinho por baixo (voice-over)
+        filtro = (f"[0:a]aresample={sr},volume=0.15[t];[1:a]aresample={sr},loudnorm=I=-16:TP=-2,pan=stereo|c0=c0|c1=c0[v];"
+                  "[t][v]amix=inputs=2:normalize=0:duration=first[a]")
+        ins = ["-i", str(video), "-i", str(voz)]
+    P.run(["ffmpeg", "-nostdin", "-y", "-v", "error", *ins, "-filter_complex", filtro, "-map", "0:v", "-map", "[a]",
+           "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(saida)])
+    if progresso:
+        progresso(100)
+    return saida
+
+
+def amostra_gratis(destino: Path):
+    """Amostra para o Kennedy ouvir (voz grátis em pt-BR, masculina e feminina)."""
+    import numpy as np, soundfile as sf
+    t = destino.parent
+    _tts_kokoro("Olá! Esta é a dublagem grátis do Rigel Edit Pro, com voz neural gerada no próprio servidor.", "pt", t / "_am1.wav")
+    _tts_kokoro("E esta é a voz feminina. A música e os efeitos do vídeo original continuam por baixo.", "pt", t / "_am2.wav", True)
+    a, _ = sf.read(str(t / "_am1.wav"), dtype="float32"); b, _ = sf.read(str(t / "_am2.wav"), dtype="float32")
+    sf.write(str(t / "_am.wav"), np.concatenate([a, np.zeros(12000, "float32"), b]), 24000)
+    P.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(t / "_am.wav"), "-b:a", "128k", str(destino)])
+    return destino
 
 
 def _tts_piper(texto, idioma, destino: Path, dir_vozes: Path):

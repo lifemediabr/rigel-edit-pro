@@ -163,7 +163,7 @@
 {
 const modal=document.getElementById('custo'),txt=document.getElementById('custo-txt');let alvo=null;
 document.querySelectorAll('form.dublar').forEach(f=>f.addEventListener('submit',async e=>{
-  if(f.provedor.value==='piper'||f.confirmo.value||(f.oque&&f.oque.value==='legenda'))return;
+  if(f.provedor.value!=='ia'&&f.provedor.value!=='eleven'||f.confirmo.value||(f.oque&&f.oque.value==='legenda'))return;
   e.preventDefault();
   const r=await fetch('/api/biblioteca/'+f.dataset.id+'/estimar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({para:f.para.value,provedor:f.provedor.value})});
   const d=await r.json();

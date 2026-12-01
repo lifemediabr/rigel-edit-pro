@@ -123,7 +123,7 @@ def tarefa_baixar(it):
     # 01/12: escolhido na subida — só legenda ou só dublagem, direto (sem passar pela edição)
     if it.get("pedido") == "traduzir":
         fila_rapida.put(("pacote", it["id"], it.get("pedido_idioma") or "pt", it.get("pedido_oque") or "legenda",
-                         it.get("pedido_provedor") or "piper", it.get("pedido_posicao") or "baixo", it.get("pedido_usuario")))
+                         it.get("pedido_provedor") or "gratis", it.get("pedido_posicao") or "baixo", it.get("pedido_usuario")))
 
 
 def _reusar_transcricao(it):
@@ -204,6 +204,13 @@ def tarefa_dublar(it, para, provedor, usuario):
     srt = I.legenda_no_idioma(it, pasta, para, MODELO)
     gravar_item(it)
     cues = P.ler_srt(srt)
+    if provedor == "gratis":  # 01/12: grátis realista (Kokoro + trilha separada pelo Demucs)
+        saida = I.dublar_gratis(Path(it["arquivo"]), cues, para, pasta, DADOS / "vozes", prog)
+        nome = f"Dublado {I.NOMES.get(para, para)} (grátis)"
+        it["versoes"] = [v for v in it["versoes"] if v["arquivo"] != str(saida)] + [{"nome": nome, "arquivo": str(saida)}]
+        it["etapa"] = "pronto"; it["progresso"] = 100; gravar_item(it)
+        _avisar_editor(it, nome, saida)
+        return
     saida = I.dublar(Path(it["arquivo"]), cues, para, pasta, provedor, cfg_usuario(usuario), DADOS / "vozes", prog)
     nome = f"Dublado {I.NOMES.get(para, para)} ({'Piper' if provedor == 'piper' else 'ElevenLabs'})"
     it["versoes"] = [v for v in it["versoes"] if v["arquivo"] != str(saida)] + [{"nome": nome, "arquivo": str(saida)}]
@@ -486,7 +493,7 @@ async def config_salvar(req: Request):
 async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = Form(""), canal: str = Form("Raíces"),
                    destino: str = Form("biblioteca"), autorizado: str = Form(""), arquivo: UploadFile | None = File(None),
                    pedido_idioma: str = Form("pt"), envio: str = Form(""), envio_nome: str = Form(""),
-                   pedido_provedor: str = Form("ia"), pedido_oque: str = Form("legenda"), pedido_posicao: str = Form("baixo"),
+                   pedido_provedor: str = Form("gratis"), pedido_oque: str = Form("legenda"), pedido_posicao: str = Form("baixo"),
                    req: Request = None):
     if not autorizado:
         return RedirectResponse("/?erro=autorizacao", 303)
@@ -498,7 +505,7 @@ async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = F
           "editar_depois": destino == "editar", "pedido": "traduzir" if destino == "traduzir" else "",
           "pedido_oque": pedido_oque if pedido_oque in ("legenda", "audio", "ambos") else "legenda",
           "pedido_posicao": pedido_posicao if pedido_posicao in P.POSICOES else "baixo",
-          "pedido_idioma": pedido_idioma, "pedido_provedor": pedido_provedor if pedido_provedor in ("ia", "piper") else "piper",
+          "pedido_idioma": pedido_idioma, "pedido_provedor": pedido_provedor if pedido_provedor in ("ia", "gratis", "piper") else "gratis",
           "pedido_usuario": usuario(req) if req else None}
     up = UPL / re.sub(r"[^a-f0-9]", "", envio)[:32] if envio else None
     if up and up.is_file():  # 01/12: arquivo já subiu em pedaços paralelos (/api/envio)
@@ -570,9 +577,9 @@ def bib_editar(lid: str, versao: int = Form(0)):
 
 @app.post("/biblioteca/{lid}/traduzir")
 def bib_traduzir(req: Request, lid: str, para: str = Form(...), queimar: str = Form(""), oque: str = Form(""),
-                 posicao: str = Form("baixo"), provedor: str = Form("piper"), confirmo: str = Form("")):
+                 posicao: str = Form("baixo"), provedor: str = Form("gratis"), confirmo: str = Form("")):
     if oque in ("audio", "ambos"):
-        if provedor != "piper" and not confirmo:
+        if provedor not in ("piper", "gratis") and not confirmo:
             return RedirectResponse("/#biblioteca", 303)
         fila_rapida.put(("pacote", lid, para, oque, provedor, posicao if posicao in P.POSICOES else "baixo", usuario(req)))
     else:
@@ -730,6 +737,8 @@ async def api_mensagem(jid: str, req: Request):
         if isinstance(acao, tuple) and novo.get("item"):  # 01/12: legenda/dublagem pedida no chat do editor
             if acao[0] == "legendar":
                 fila_rapida.put(("traduzir", novo["item"], acao[1], True, acao[2]))
+            elif acao[0] == "dublar" and acao[4] == "gratis":
+                fila_rapida.put(("pacote", novo["item"], acao[1], acao[3], "gratis", acao[2], usuario(req)))
             elif acao[0] == "dublar":
                 if cfg_usuario(usuario(req)).get("eleven_chave"):
                     fila_rapida.put(("pacote", novo["item"], acao[1], acao[3], "ia", acao[2], usuario(req)))

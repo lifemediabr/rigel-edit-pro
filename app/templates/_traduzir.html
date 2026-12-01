@@ -18,7 +18,7 @@
  </div>
  <div class="so-audio" hidden>
   <label class="rot">Voz</label>
-  <select name="{{ pre }}provedor"><option value="ia">IA profissional (vozes originais clonadas, música e efeitos preservados) · pago</option><option value="piper">Voz Piper · grátis (robótica)</option></select>
-  <p class="mu" style="font-size:12px;margin:6px 0 0">{% if tem_eleven %}A dublagem IA é cobrada por minuto na SUA conta ElevenLabs; o Rigel pede confirmação antes.{% else %}Para a dublagem IA, cadastre antes a sua chave da ElevenLabs em Configurações.{% endif %}</p>
+  <select name="{{ pre }}provedor"><option value="gratis">Grátis · voz neural natural no servidor, trilha preservada (masculina/feminina como no original)</option><option value="ia">Paga · ElevenLabs: a VOZ ORIGINAL clonada, trilha preservada (o mais realista)</option></select>
+  <p class="mu" style="font-size:12px;margin:6px 0 0">Grátis: sem custo, roda no servidor (vídeo longo leva tempo). Paga: {% if tem_eleven %}cobrada por minuto na SUA conta ElevenLabs; o Rigel pede confirmação antes.{% else %}cadastre antes a sua chave da ElevenLabs em Configurações.{% endif %}</p>
  </div>
 </div>
