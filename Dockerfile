@@ -8,12 +8,13 @@ ARG BGUTIL=2.0.2
 RUN git clone -q --depth 1 --single-branch --branch ${BGUTIL} https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil \
  && cd /opt/bgutil/server && deno install --allow-scripts=npm:canvas --frozen
 WORKDIR /app
+# 01/12: PyTorch só CPU ANTES de tudo (o tradutor grátis puxava a versão com CUDA: vários GB inúteis sem placa de vídeo)
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 torchaudio==2.5.1
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt "bgutil-ytdlp-pot-provider==${BGUTIL}"
 # 01/12: dublagem GRÁTIS realista — Kokoro-82M (voz neural, Apache 2.0) + Demucs (separa voz x trilha, MIT), em CPU.
-# torch só CPU (bem menor); demucs sem as dependências fixas antigas (pede torchaudio < 2.1).
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 torchaudio==2.5.1 \
- && pip install --no-cache-dir "kokoro>=0.9.4" soundfile "misaki[en,zh]" \
+# demucs sem as dependências fixas antigas (pede torchaudio < 2.1).
+RUN pip install --no-cache-dir "kokoro>=0.9.4" soundfile "misaki[en,zh]" \
  && pip install --no-cache-dir --no-deps demucs==4.0.1 \
  && pip install --no-cache-dir dora-search einops julius lameenc openunmix pyyaml tqdm
 COPY app/ .
