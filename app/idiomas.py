@@ -182,6 +182,24 @@ def dublar_gratis(video: Path, cues, idioma, pasta: Path, dir_vozes: Path, progr
     return saida
 
 
+def amostras_masculinas(pasta: Path):
+    """01/12: o Kennedy achou a masculina pt-BR pouco natural — 4 opções da mesma frase para ele escolher."""
+    import numpy as np, soundfile as sf
+    from kokoro import KPipeline
+    pipe = _KP.get("p") or KPipeline(lang_code="p")
+    _KP["p"] = pipe
+    frase = "Olá! Esta é a dublagem grátis do Rigel Edit Pro. Hoje vamos conhecer a história de um lugar incrível."
+    opcoes = {"A": ("pm_alex", 1.0), "B": ("pm_santa", 1.0), "C": ("pm_alex,pm_santa", 1.0), "D": ("pm_santa", 0.92)}
+    feitos = []
+    for k, (voz, vel) in opcoes.items():
+        partes = [np.asarray(a, dtype="float32") for _, _, a in pipe(frase, voice=voz, speed=vel) if a is not None]
+        w = pasta / f"_m{k}.wav"
+        sf.write(str(w), np.concatenate(partes), 24000)
+        P.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(w), "-b:a", "128k", str(pasta / f"masculina-{k}.mp3")])
+        feitos.append(f"masculina-{k}.mp3")
+    return feitos
+
+
 def amostra_gratis(destino: Path):
     """Amostra para o Kennedy ouvir (voz grátis em pt-BR, masculina e feminina)."""
     import numpy as np, soundfile as sf
