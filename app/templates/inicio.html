@@ -44,6 +44,8 @@
   {% set e = request.query_params.get('erro') %}
   {% if e == 'autorizacao' %}<div class="aviso" style="margin-top:10px">Confirme que o conteúdo é próprio ou licenciado.</div>{% endif %}
   {% if e == 'sem_video' %}<div class="aviso" style="margin-top:10px">Cole um link ou escolha um arquivo.</div>{% endif %}
+  {% if request.query_params.get('apagado') %}<div class="aviso" style="margin-top:10px">Tudo apagado. O Rigel está vazio.</div>{% endif %}
+  {% if e == 'apagar' %}<div class="aviso" style="margin-top:10px">Para apagar tudo, escreva APAGAR na caixa.</div>{% endif %}
   <form method="post" action="/importar" enctype="multipart/form-data">
    <label class="rot">Link</label><input type="url" name="link" placeholder="https://…">
    <label class="rot">ou arquivo</label><input type="file" name="arquivo" accept="video/*" style="font-size:13px;color:var(--mu)">
@@ -51,13 +53,29 @@
    <label class="rot">Idioma preferido do áudio e da legenda</label>
    <select name="idioma"><option value="">Original do vídeo</option>{% for k,v in nomes.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
    <p class="mu" style="font-size:12px;margin:6px 0 0">Se o vídeo tiver faixa ou legenda nesse idioma, baixa junto (grátis).</p>
-   <div class="abas2">
+   <label class="rot">O que fazer</label>
+   <div class="abas2" style="flex-wrap:wrap">
     <label><input type="radio" name="destino" value="biblioteca" checked><span>Só guardar</span></label>
-    <label><input type="radio" name="destino" value="editar"><span>Guardar e editar</span></label>
+    <label><input type="radio" name="destino" value="editar"><span>Editar</span></label>
+    <label><input type="radio" name="destino" value="legendar"><span>Só legendar</span></label>
+    <label><input type="radio" name="destino" value="dublar"><span>Só dublar</span></label>
    </div>
+   <div id="pedido-idioma" hidden>
+    <label class="rot">Idioma da legenda / dublagem</label>
+    <select name="pedido_idioma">{% for k,v in nomes.items() %}<option value="{{k}}"{% if k=='pt' %} selected{% endif %}>{{v}}</option>{% endfor %}</select>
+    <p class="mu" style="font-size:12px;margin:6px 0 0">Vai direto, sem passar pela edição: legenda sai gravada no vídeo (e o SRT); dublagem com voz Piper (grátis).</p>
+   </div>
+   <input type="hidden" name="envio" value=""><input type="hidden" name="envio_nome" value="">
+   <div id="envio-prog" class="mu" style="font-size:13px;margin-top:8px" hidden></div>
    <label class="check"><input type="checkbox" name="autorizado" required> Conteúdo próprio ou licenciado pelo criador</label>
    <p style="margin-bottom:0"><button class="btn" style="width:100%">Importar</button></p>
   </form>
+  <details style="margin-top:14px"><summary class="mu" style="cursor:pointer;font-size:13px">🗑 Apagar tudo e recomeçar</summary>
+   <form method="post" action="/apagar-tudo" style="margin-top:8px">
+    <p class="mu" style="font-size:12px;margin:0 0 6px">Apaga TODOS os vídeos da biblioteca, os projetos de edição, os arquivos enviados e os caches. Não tem volta. Escreva APAGAR:</p>
+    <input type="text" name="confirma" autocomplete="off" placeholder="APAGAR">
+    <p style="margin:8px 0 0"><button class="btn perigo" style="width:100%">Apagar tudo</button></p>
+   </form></details>
  </aside>
 
  <section>
@@ -87,13 +105,14 @@
       <button class="btn">Editar no Rigel</button>
      </form>
      {% endif %}
-     <form method="post" action="/biblioteca/{{ it.id }}/apagar" onsubmit="return confirm('Apagar este vídeo da biblioteca?')" style="margin-top:8px"><button class="btn perigo" style="min-height:34px;padding:6px 14px;font-size:13px">Apagar</button></form>
+     <form method="post" action="/biblioteca/{{ it.id }}/apagar" data-confirma="Apagar este vídeo da biblioteca?" style="margin-top:8px"><button class="btn perigo" style="min-height:34px;padding:6px 14px;font-size:13px">Apagar</button></form>
     </div>
     {% if it.versoes %}
     <details class="mais">
      <summary>Idiomas e arquivos</summary>
      <form method="post" action="/biblioteca/{{ it.id }}/traduzir">
       <select name="para">{% for k,v in nomes.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
+      <label class="mu" style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" name="queimar" value="1">no vídeo</label>
       <button class="btn sec">Legenda traduzida · grátis</button>
      </form>
      <form method="post" action="/biblioteca/{{ it.id }}/dublar" class="dublar" data-id="{{ it.id }}">
@@ -126,7 +145,7 @@
     </div>
     <div class="info"><b>{{ j.titulo }}</b><span class="mu mono" style="font-size:12px">{{ j.id }}</span></div>
    </a>
-   <form method="post" action="/job/{{ j.id }}/apagar" onsubmit="return confirm('Apagar este projeto de edição?')" style="padding:0 14px 14px"><button class="btn perigo" style="min-height:34px;padding:6px 14px;font-size:13px">Apagar</button></form>
+   <form method="post" action="/job/{{ j.id }}/apagar" data-confirma="Apagar este projeto de edição?" style="padding:0 14px 14px"><button class="btn perigo" style="min-height:34px;padding:6px 14px;font-size:13px">Apagar</button></form>
    </div>
   {% endfor %}
   </div>
@@ -154,7 +173,23 @@ document.querySelectorAll('form.dublar').forEach(f=>f.addEventListener('submit',
 }));
 document.getElementById('custo-nao').onclick=()=>modal.classList.remove('on');
 document.getElementById('custo-sim').onclick=()=>{alvo.confirmo.value='1';alvo.submit()};
-if([...document.querySelectorAll('.est')].some(x=>/Baixando|Na fila|Traduzindo|Dublando|Analisando|Renderizando/.test(x.textContent)))setTimeout(()=>location.reload(),6000);
+/* 01/12: subida em pedaços de 8 MB, 4 ao mesmo tempo (link longo Brasil → Europa fica bem mais rápido); pedaço que falha vai de novo */
+const fi=document.querySelector('form[action="/importar"]');
+fi.querySelectorAll('input[name=destino]').forEach(r=>r.addEventListener('change',()=>{document.getElementById('pedido-idioma').hidden=!/legendar|dublar/.test(fi.destino.value)}));
+fi.addEventListener('submit',async e=>{
+  const arq=fi.arquivo.files[0]; if(!arq||fi.envio.value) return;
+  e.preventDefault(); const bt=fi.querySelector('button'), pr=document.getElementById('envio-prog'); bt.disabled=true; pr.hidden=false; pr.textContent='Preparando o envio…';
+  try{
+    const r=await fetch('/api/envio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tamanho:arq.size})}); const d=await r.json(); if(!d.id) throw new Error(d.erro||'falhou');
+    const P=8*1024*1024, n=Math.ceil(arq.size/P); let prox=0, feito=0, t0=Date.now();
+    async function um(){ while(prox<n){ const i=prox++; const ini=i*P; for(let k=0;;k++){ try{ const x=await fetch('/api/envio/'+d.id+'/'+ini,{method:'PUT',body:arq.slice(ini,Math.min(arq.size,ini+P))}); if(!x.ok) throw 0; break; }catch(_){ if(k>=5) throw new Error('a conexão caiu várias vezes'); await new Promise(z=>setTimeout(z,1500*(k+1))); } }
+      feito++; const mb=feito*P/1048576, s=(Date.now()-t0)/1000; pr.textContent='Enviando: '+Math.round(feito/n*100)+'% · '+(mb/s).toFixed(1)+' MB/s'; } }
+    await Promise.all([um(),um(),um(),um()]);
+    fi.envio.value=d.id; fi.envio_nome.value=arq.name; fi.arquivo.value=''; pr.textContent='Enviado. Abrindo…'; fi.submit();
+  }catch(err){ pr.textContent='Não consegui enviar: '+err.message+'. Tente de novo.'; bt.disabled=false; }
+});
+document.querySelectorAll('form[action$="/editar"]').forEach(f=>f.addEventListener('submit',()=>{const b=f.querySelector('button'); if(b){b.disabled=true;b.textContent='Abrindo…';}}));
+if([...document.querySelectorAll('.est')].some(x=>/Baixando|Na fila|Traduzindo|Dublando|Legendando|Analisando|Renderizando/.test(x.textContent)))setTimeout(()=>location.reload(),6000);
 }
 </script>
 {% endblock %}

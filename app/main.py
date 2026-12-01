@@ -1,6 +1,6 @@
 """Rigel Edit Pro — Constelação Órion.
 Biblioteca (baixador), editor automático com revisão, comandos rápidos e conversa com IA (chave de cada usuário)."""
-import json, os, queue, secrets, shutil, threading, time, traceback, uuid, hashlib
+import json, os, re, queue, secrets, shutil, threading, time, traceback, uuid, hashlib
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Form, UploadFile, File
@@ -44,7 +44,7 @@ tpl = Jinja2Templates(directory=BASE / "templates")
 tpl.env.filters["mmss"] = P.mmss
 ETAPAS = {"fila": "Na fila", "baixando": "Baixando", "analisando": "Analisando", "revisao": "Em revisão",
           "renderizando": "Renderizando", "pronto": "Pronto", "erro": "Erro", "traduzindo": "Traduzindo",
-          "dublando": "Dublando"}
+          "dublando": "Dublando", "legendando": "Gravando a legenda"}
 
 
 # ---------------------------------------------------------------- armazenamento
@@ -102,7 +102,8 @@ def novo_id():
 
 
 # ---------------------------------------------------------------- fila única (um trabalho pesado por vez)
-fila: "queue.Queue[tuple]" = queue.Queue()
+fila: "queue.Queue[tuple]" = queue.Queue()         # edição: analisar, renderizar, clipes
+fila_rapida: "queue.Queue[tuple]" = queue.Queue()  # 01/12: baixar, legendar, dublar (não esperam a edição)
 
 
 def tarefa_baixar(it):
@@ -119,11 +120,22 @@ def tarefa_baixar(it):
     it["etapa"] = "pronto"; gravar_item(it)
     if it.get("editar_depois"):
         criar_job_de_item(it, it["versoes"][0]["arquivo"])
+    # 01/12: escolhido na subida — só legenda ou só dublagem, direto (sem passar pela edição)
+    if it.get("pedido") == "legendar":
+        fila_rapida.put(("traduzir", it["id"], it.get("pedido_idioma") or "pt", True))
+    elif it.get("pedido") == "dublar":
+        fila_rapida.put(("dublar", it["id"], it.get("pedido_idioma") or "pt", "piper", None))
 
 
-def tarefa_traduzir(it, para):
+def tarefa_traduzir(it, para, queimar=False):
     it["etapa"] = "traduzindo"; gravar_item(it)
-    I.legenda_no_idioma(it, BIB / it["id"], para, MODELO)
+    srt = I.legenda_no_idioma(it, BIB / it["id"], para, MODELO)
+    if queimar:  # legenda gravada no vídeo (nova versão na biblioteca)
+        it["etapa"] = "legendando"; gravar_item(it)
+        saida = BIB / it["id"] / f"legendado.{para}.mp4"
+        P.queimar_legenda(Path(it["arquivo"]), srt, saida)
+        nome = f"Legendado {I.NOMES.get(para, para)}"
+        it["versoes"] = [v for v in it["versoes"] if v["arquivo"] != str(saida)] + [{"nome": nome, "arquivo": str(saida)}]
     it["etapa"] = "pronto"; gravar_item(it)
 
 
@@ -180,7 +192,7 @@ def tarefa_render(job):
             ult[0] = time.time(); mexer_job(jid, progresso=round(p))
     cortes = job["cortes"] + (job["silencios"] if job.get("usar_silencios", True) else [])
     saida, segs, dur = P.renderizar(Path(job["arquivo"]), pasta, cortes, job["midia"]["duracao"],
-                                    job.get("look", "docu"), job.get("destino", "playout"), prog)
+                                    job.get("look", "docu"), job.get("destino", "playout"), prog, realce=bool(job.get("realce")))
     arq = Path(job["arquivo"])
     P.gerar_edl(segs, arq.name, job["midia"]["fps"], pasta / "rigel_davinci.edl")
     P.gerar_xml_fcp7(segs, arq, job["midia"], pasta / "rigel_filmora_davinci_premiere.xml", job.get("titulo") or "Rigel")
@@ -205,9 +217,9 @@ def tarefa_clipes(job):
     mexer_job(job["id"], clipes="pronto")
 
 
-def trabalhador():
+def trabalhador(f):
     while True:
-        tipo, ident, *extra = fila.get()
+        tipo, ident, *extra = f.get()
         alvo = ler_item(ident) if tipo in ("baixar", "traduzir", "dublar") else ler_job(ident)
         if not alvo:
             continue
@@ -228,8 +240,8 @@ def trabalhador():
 def retomar():
     for it in lista_bib():
         if it["etapa"] in ("fila", "baixando"):
-            fila.put(("baixar", it["id"]))
-        elif it["etapa"] in ("traduzindo", "dublando"):
+            fila_rapida.put(("baixar", it["id"]))
+        elif it["etapa"] in ("traduzindo", "dublando", "legendando"):
             it.update(etapa="erro", erro="O servidor reiniciou no meio. Peça de novo."); gravar_item(it)
     for j in lista_jobs():
         if j["etapa"] in ("fila", "analisando") and not j.get("midia"):
@@ -238,7 +250,8 @@ def retomar():
             fila.put(("renderizar", j["id"]))
 
 
-threading.Thread(target=trabalhador, daemon=True).start()
+threading.Thread(target=trabalhador, args=(fila,), daemon=True).start()
+threading.Thread(target=trabalhador, args=(fila_rapida,), daemon=True).start()
 retomar()
 
 
@@ -394,7 +407,8 @@ async def config_salvar(req: Request):
 # ---------------------------------------------------------------- biblioteca
 @app.post("/importar")
 async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = Form(""), canal: str = Form("Raíces"),
-                   destino: str = Form("biblioteca"), autorizado: str = Form(""), arquivo: UploadFile | None = File(None)):
+                   destino: str = Form("biblioteca"), autorizado: str = Form(""), arquivo: UploadFile | None = File(None),
+                   pedido_idioma: str = Form("pt"), envio: str = Form(""), envio_nome: str = Form("")):
     if not autorizado:
         return RedirectResponse("/?erro=autorizacao", 303)
     lid = novo_id()
@@ -402,8 +416,14 @@ async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = F
     pasta.mkdir(parents=True)
     it = {"id": lid, "criado": time.time(), "titulo": titulo or link or (arquivo.filename if arquivo else lid),
           "link": link.strip(), "idioma_pedido": idioma, "canal": canal, "etapa": "fila", "legendas": [],
-          "editar_depois": destino == "editar"}
-    if arquivo and arquivo.filename:
+          "editar_depois": destino == "editar", "pedido": destino if destino in ("legendar", "dublar") else "",
+          "pedido_idioma": pedido_idioma}
+    up = UPL / re.sub(r"[^a-f0-9]", "", envio)[:32] if envio else None
+    if up and up.is_file():  # 01/12: arquivo já subiu em pedaços paralelos (/api/envio)
+        dest = pasta / f"video{(Path(envio_nome).suffix.lower() or '.mp4')[:6]}"
+        shutil.move(str(up), dest)
+        it.update(arquivo=str(dest), link="", titulo=titulo or Path(envio_nome).stem or lid)
+    elif arquivo and arquivo.filename:
         dest = pasta / f"video{Path(arquivo.filename).suffix.lower() or '.mp4'}"
         with dest.open("wb") as fh:
             shutil.copyfileobj(arquivo.file, fh, 8 * 1024 * 1024)
@@ -412,8 +432,44 @@ async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = F
         shutil.rmtree(pasta)
         return RedirectResponse("/?erro=sem_video", 303)
     gravar_item(it)
-    fila.put(("baixar", lid))
+    fila_rapida.put(("baixar", lid))
     return RedirectResponse("/#biblioteca", 303)
+
+
+# ---------------------------------------------------------------- envio em pedaços (01/12)
+# O navegador corta o arquivo em pedaços de 8 MB e manda 4 ao mesmo tempo (bem mais rápido em link longo, ex.: Brasil → Europa).
+# Cada pedaço é gravado direto na posição certa; pedaço que falhar o navegador manda de novo.
+UPL = DADOS / "envios"
+UPL.mkdir(parents=True, exist_ok=True)
+
+
+@app.post("/api/envio")
+async def envio_novo(req: Request):
+    d = await req.json()
+    tam = int(d.get("tamanho") or 0)
+    if tam <= 0 or tam > 60 * 1024 ** 3:
+        return JSONResponse({"erro": "Arquivo inválido."}, 400)
+    for f in UPL.glob("*"):  # sobras de envios abandonados (mais de 2 dias)
+        if time.time() - f.stat().st_mtime > 2 * 86400:
+            f.unlink(missing_ok=True)
+    uid = secrets.token_hex(16)
+    with open(UPL / uid, "wb") as fh:
+        fh.truncate(tam)
+    return {"id": uid}
+
+
+@app.put("/api/envio/{uid}/{ini}")
+async def envio_pedaco(uid: str, ini: int, req: Request):
+    f = UPL / re.sub(r"[^a-f0-9]", "", uid)[:32]
+    if not f.is_file() or ini < 0 or ini >= f.stat().st_size:
+        return JSONResponse({"erro": "Envio não encontrado."}, 404)
+    n = 0
+    with open(f, "r+b") as fh:
+        fh.seek(ini)
+        async for parte in req.stream():
+            fh.write(parte)
+            n += len(parte)
+    return {"ok": True, "n": n}
 
 
 @app.post("/biblioteca/{lid}/editar")
@@ -422,13 +478,17 @@ def bib_editar(lid: str, versao: int = Form(0)):
     if not it or it["etapa"] == "erro" and not it.get("versoes"):
         return RedirectResponse("/", 303)
     v = it["versoes"][min(versao, len(it["versoes"]) - 1)]
+    # 01/12: clique repetido NÃO cria outro projeto (cada um refazia a análise inteira): abre o que já existe desse vídeo
+    for j in lista_jobs():
+        if j.get("item") == it["id"] and j.get("arquivo") == v["arquivo"] and j.get("etapa") != "erro":
+            return RedirectResponse(f"/editor/{j['id']}", 303)
     job = criar_job_de_item(it, v["arquivo"], f"{it['titulo']}" + ("" if versao == 0 else f" · {v['nome']}"))
     return RedirectResponse(f"/editor/{job['id']}", 303)
 
 
 @app.post("/biblioteca/{lid}/traduzir")
-def bib_traduzir(lid: str, para: str = Form(...)):
-    fila.put(("traduzir", lid, para))
+def bib_traduzir(lid: str, para: str = Form(...), queimar: str = Form("")):
+    fila_rapida.put(("traduzir", lid, para, bool(queimar)))
     return RedirectResponse("/#biblioteca", 303)
 
 
@@ -458,8 +518,33 @@ async def bib_estimar(req: Request, lid: str):
 def bib_dublar(req: Request, lid: str, para: str = Form(...), provedor: str = Form("piper"), confirmo: str = Form("")):
     if provedor != "piper" and not confirmo:
         return RedirectResponse("/#biblioteca", 303)
-    fila.put(("dublar", lid, para, provedor, usuario(req)))
+    fila_rapida.put(("dublar", lid, para, provedor, usuario(req)))
     return RedirectResponse("/#biblioteca", 303)
+
+
+@app.post("/apagar-tudo")
+def apagar_tudo(confirma: str = Form("")):
+    """01/12 (Kennedy): recomeçar do zero — apaga biblioteca, projetos e envios (logins, chaves e vozes ficam)."""
+    if confirma.strip().upper() != "APAGAR":
+        return RedirectResponse("/?erro=apagar", 303)
+    for f in (fila, fila_rapida):
+        try:
+            while True:
+                f.get_nowait()
+        except queue.Empty:
+            pass
+    for pasta in (BIB, JOBS, UPL, DADOS / "tmp"):  # + caches temporários (downloads e renders pela metade)
+        if not pasta.is_dir():
+            continue
+        for x in pasta.iterdir():
+            shutil.rmtree(x, ignore_errors=True) if x.is_dir() else x.unlink(missing_ok=True)
+    for pid in os.listdir("/proc"):  # para o que estiver renderizando (a imagem slim não tem pkill)
+        try:
+            if pid.isdigit() and b"ffmpeg" in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")[0]:
+                os.kill(int(pid), 15)
+        except (OSError, IndexError):
+            pass
+    return RedirectResponse("/?apagado=1", 303)
 
 
 @app.post("/biblioteca/{lid}/apagar")

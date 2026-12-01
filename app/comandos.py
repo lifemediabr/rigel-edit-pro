@@ -13,6 +13,7 @@ AJUDA = (
     "• sem pausas · com pausas\n"
     "• cor docu · cor neutra · cor original\n"
     "• saída playout · saída youtube\n"
+    "• melhora a imagem (SD com cara de HD) · sem realce\n"
     "• lista · desfaz · renderiza"
 )
 
@@ -142,5 +143,14 @@ def executar(job, frase):
         job["destino"] = "youtube" if m.group(2) == "youtube" else "playout"
         return f"Saída: {job['destino']}.", None
 
+    if re.search(r"\b(sem|tira\w*|desliga\w*)\s+(o\s+)?realce", f):
+        _guardar(job)
+        job["realce"] = False
+        return "Realce desligado: imagem como veio.", None
+    if re.search(r"(realce|melhor\w*\s+(a\s+)?(imagem|qualidade|resolucao)|cara de (hd|full ?hd)|\bfull ?hd\b|\bhd\b|\bsd\b|nitidez|upscale)", f):
+        _guardar(job)
+        job["realce"] = True
+        return ("Realce ligado: no render a imagem é limpa de ruído, ampliada para Full HD com lanczos e ganha nitidez "
+                "(melhora vídeo SD, mas não inventa detalhe que não existe). Diga “renderiza” para ver."), None
     return ("Não entendi esse comando. Escreva “ajuda” para ver a lista, "
             "ou ligue a conversa com IA para pedidos livres."), None

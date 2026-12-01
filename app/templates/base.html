@@ -55,5 +55,20 @@ h1,h2,h3{font-family:var(--display);letter-spacing:-.02em;margin:0}
 </head>
 <body>
 {% block corpo %}{% endblock %}
+<div class="modal" id="rg-conf" role="dialog" aria-modal="true"><div class="cartao">
+ <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><img src="/static/orion-logo.png" alt="Órion" style="height:22px"><b style="font-family:'Bricolage Grotesque',system-ui;font-size:18px">Rigel Edit Pro</b></div>
+ <p id="rg-conf-txt" style="margin:0 0 16px"></p>
+ <p style="display:flex;gap:8px;justify-content:flex-end;margin:0"><button type="button" class="btn sec" id="rg-conf-nao">Cancelar</button><button type="button" class="btn perigo" id="rg-conf-sim">Apagar</button></p>
+</div></div>
+<script>
+/* 01/12 (Kennedy): NENHUM popup do navegador — confirmação na janela do Rigel (identidade Órion). Uso: <form data-confirma="Pergunta?"> */
+{const m=document.getElementById('rg-conf');let alvo=null;
+document.addEventListener('submit',e=>{const f=e.target; if(!f.dataset||!f.dataset.confirma||f.dataset.ok)return; e.preventDefault(); alvo=f;
+ document.getElementById('rg-conf-txt').textContent=f.dataset.confirma; m.classList.add('on'); document.getElementById('rg-conf-sim').focus();},true);
+document.getElementById('rg-conf-nao').onclick=()=>{m.classList.remove('on');alvo=null};
+m.addEventListener('click',e=>{if(e.target===m){m.classList.remove('on');alvo=null}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&m.classList.contains('on')){m.classList.remove('on');alvo=null}});
+document.getElementById('rg-conf-sim').onclick=()=>{if(!alvo)return; alvo.dataset.ok='1'; m.classList.remove('on'); alvo.requestSubmit?alvo.requestSubmit():alvo.submit();};}
+</script>
 </body>
 </html>

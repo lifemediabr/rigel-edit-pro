@@ -298,8 +298,9 @@ def quadro(arq, t, destino):
 # ---------------------------------------------------------------- render
 LOOKS = {
     # [A VALIDAR] aprovar com quadro antes/depois
+    # 01/12: mesmo tom quente, feito direto em YUV (o colorbalance convertia cada quadro para RGB: 2,4x mais lento, medido)
     "docu": "eq=contrast=1.08:saturation=0.94:gamma=0.98,"
-            "colorbalance=rs=0.03:bs=-0.03:rm=0.02:bm=-0.02:rh=0.01:bh=-0.01,vignette=angle=PI/5",
+            "lutyuv=u='clip(val-2,0,255)':v='clip(val+2,0,255)',vignette=angle=PI/5:eval=init",
     "neutro": "eq=contrast=1.02:saturation=1.0",
     "original": "null",
 }
@@ -336,44 +337,102 @@ def plano_zoom(segs):
     return out, t
 
 
-def renderizar(arq, pasta: Path, cortes, duracao, look="docu", destino="playout", progresso=None):
+# realce para vídeo SD/fraco (comando "melhora a imagem"): limpa ruído na resolução original, amplia com lanczos e devolve nitidez
+REALCE_ANTES = "hqdn3d=1.5:1.5:6:6,"
+REALCE_DEPOIS = ",unsharp=5:5:0.8:3:3:0.4"
+
+
+def _nucleos():
+    # núcleos que o container pode usar de verdade (teto do docker), não os da máquina
+    try:
+        q, per = open("/sys/fs/cgroup/cpu.max").read().split()[:2]
+        if q != "max":
+            return max(1, int(round(int(q) / int(per))))
+    except (OSError, ValueError):
+        pass
+    return max(1, os.cpu_count() or 1)
+
+
+def renderizar(arq, pasta: Path, cortes, duracao, look="docu", destino="playout", progresso=None, realce=False):
+    """Render por trechos (01/12): cada trecho mantido é lido direto do ponto certo (os cortados nem são decodificados),
+    vários trechos em paralelo, e o áudio numa passada só (sincronia e loudness do vídeo inteiro). Junta sem recodificar."""
+    import concurrent.futures as cf, threading
     segs = mantidos(cortes, duracao)
     if not segs:
         raise RuntimeError("Nada sobrou depois dos cortes.")
     zooms, dur_final = plano_zoom(segs)
-    sel = "+".join(f"between(t,{s['t0']:.3f},{s['t1'] - FRAME / 2:.3f})" for s in segs)
-    asel = "+".join(f"between(t,{s['t0']:.3f},{s['t1'] - FRAME / 2:.3f})" for s in segs)
-    en = "+".join(f"between(t,{a:.3f},{b - FRAME / 2:.3f})" for a, b in zooms) or "0"
+    tmp = pasta / "partes"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
     lufs = LOUDNESS.get(destino, -23)
-    filtro = (
-        f"[0:v]fps={FPS},scale=1920:1080:force_original_aspect_ratio=decrease,"
-        f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-        f"select='{sel}',setpts=N/{FPS}/TB,split[base][zin];"
-        f"[zin]crop=iw/1.1:ih/1.1,scale=1920:1080[z];"
-        f"[base][z]overlay=enable='{en}',{LOOKS.get(look, 'null')},format=yuv420p[v];"
+    cor = LOOKS.get(look, "null")
+    flags = "lanczos" if realce else "bicubic"
+    antes, depois = (REALCE_ANTES, REALCE_DEPOIS) if realce else ("", "")
+    # áudio: mesma seleção de antes (blocos de 1 quadro), sobre o arquivo inteiro (áudio é leve)
+    asel = "+".join(f"between(t,{s['t0']:.3f},{s['t1'] - FRAME / 2:.3f})" for s in segs)
+    (tmp / "audio.txt").write_text(
         f"[0:a]aresample={SR},aformat=channel_layouts=stereo,asetnsamples=n={CHUNK}:p=0,"
         f"aselect='{asel}',asetpts=N/SR/TB,"
         f"highpass=f=80,afftdn=nf=-25,acompressor=threshold=-18dB:ratio=3:attack=10:release=200,"
-        f"loudnorm=I={lufs}:TP=-1:LRA=11[a]"
-    )
-    script = pasta / "filtro.txt"
-    script.write_text(filtro)
+        f"loudnorm=I={lufs}:TP=-1:LRA=11[a]")
+    audio = tmp / "audio.m4a"
+    # vídeo: um trabalho por trecho; zoom só nos trechos que têm zoom (antes era calculado em todo quadro)
+    pos, trab = 0.0, []
+    for k, s in enumerate(segs):
+        n = max(1, int(round((s["t1"] - s["t0"]) * FPS)))
+        z = any(a <= pos + 1e-6 < b for a, b in zooms)
+        vf = (f"{antes}fps={FPS},scale=1920:1080:force_original_aspect_ratio=decrease:flags={flags},"
+              f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1"
+              + (f",crop=iw/1.1:ih/1.1,scale=1920:1080:flags={flags}" if z else "")
+              + f"{depois},{cor},format=yuv420p")
+        trab.append((k, s["t0"], n, vf))
+        pos += s["t1"] - s["t0"]
+    total = sum(t[2] for t in trab)
+    feito, trava, erro = [0], threading.Lock(), []
+
+    def um(t):
+        k, t0, n, vf = t
+        r = subprocess.run(["nice", "-n", "5", "ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{t0:.3f}", "-i", str(arq),
+                            "-frames:v", str(n), "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                            "-g", "50", "-threads", "2", "-r", str(FPS), str(tmp / f"p{k:05d}.mp4")], capture_output=True, text=True)
+        if r.returncode != 0:
+            erro.append(r.stderr[-800:])
+            return
+        with trava:
+            feito[0] += n
+            if progresso:
+                progresso(min(98, feito[0] / total * 98))
+
+    def aud():
+        r = subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(arq), "-vn", "-filter_complex_script", str(tmp / "audio.txt"),
+                            "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), str(audio)], capture_output=True, text=True)
+        if r.returncode != 0:
+            erro.append("áudio: " + r.stderr[-800:])
+
+    w = max(1, (_nucleos() + 1) // 2)  # cada ffmpeg usa 2 threads
+    with cf.ThreadPoolExecutor(w + 1) as ex:
+        fa = ex.submit(aud)
+        list(ex.map(um, trab))
+        fa.result()
+    if erro:
+        raise RuntimeError("Render falhou: " + erro[0])
+    (tmp / "lista.txt").write_text("".join(f"file 'p{k:05d}.mp4'\n" for k, *_ in trab))
     saida = pasta / "rigel_final.mp4"
-    cmd = ["ffmpeg", "-y", "-v", "error", "-progress", "pipe:1", "-i", str(arq),
-           "-filter_complex_script", str(script), "-map", "[v]", "-map", "[a]",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", str(FPS),
-           "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-movflags", "+faststart", str(saida)]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    for linha in p.stdout:
-        if linha.startswith("out_time_us=") and progresso:
-            try:
-                progresso(min(99, int(linha.split("=")[1]) / 1e6 / dur_final * 100))
-            except ValueError:
-                pass
-    err = p.stderr.read()
-    if p.wait() != 0:
-        raise RuntimeError("Render falhou: " + err[-1500:])
+    run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(tmp / "lista.txt"), "-i", str(audio),
+         "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", str(saida)])
+    shutil.rmtree(tmp, ignore_errors=True)
+    if progresso:
+        progresso(99)
     return saida, segs, dur_final
+
+
+def queimar_legenda(video: Path, srt: Path, saida: Path):
+    """Legenda gravada na imagem (01/12): fonte clara com contorno, embaixo, tamanho para TV. Áudio sem mexer."""
+    est = "FontName=DejaVu Sans,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,MarginV=28"
+    caminho = str(srt).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video), "-vf", f"subtitles='{caminho}':force_style='{est}'",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", "-c:a", "copy", "-movflags", "+faststart", str(saida)])
+    return saida
 
 
 def gerar_edl(segs, nome_fonte, fps_fonte, destino: Path):

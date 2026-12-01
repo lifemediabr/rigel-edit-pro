@@ -197,11 +197,17 @@ function trocarModo(m) {
 }
 $$(".modo button").forEach(b => b.onclick = () => trocarModo(b.dataset.m));
 async function enviar(texto) {
-  texto = (texto || "").trim(); if (!texto || !J.midia) return;
-  if (modo === "ia" && !RIGEL.temIA) { trocarModo("ia"); return; }
+  texto = (texto || "").trim(); if (!texto) return;
+  /* 01/12: nunca descartar em silêncio — explica no chat e mantém o texto no campo */
+  const avisa = m => { J.chat = [...(J.chat || []), {de: "voce", modo, texto}, {de: "rigel", modo: "rapido", texto: m}]; $("#chat").dataset.n = ""; chat(); };
+  if (!J || !J.midia) { avisa("O vídeo ainda está sendo preparado. Assim que a análise terminar, mande de novo (o texto ficou no campo)."); return; }
+  if (modo === "ia" && !RIGEL.temIA) { avisa("A conversa com IA precisa da sua chave em Configurações. Mandei como comando rápido:"); trocarModo("rapido"); modo = "rapido"; }
   $("#txt").value = "";
   J.chat = [...(J.chat || []), {de: "voce", modo, texto}, {de: "rigel", modo, texto: modo === "ia" ? "Pensando…" : "…"}]; chat();
-  const r = await api(`/api/job/${ID}/mensagem`, {texto, modo}); if (r) { J = r; desenhar(); }
+  let r = null;
+  try { r = await api(`/api/job/${ID}/mensagem`, {texto, modo}); } catch (e) { r = null; }
+  if (r && r.chat) { J = r; desenhar(); }
+  else { $("#txt").value = texto; J.chat = [...(J.chat || []).slice(0, -1), {de: "rigel", modo: "rapido", texto: "Não consegui falar com o servidor agora. O texto voltou para o campo: tente de novo."}]; chat(); }
 }
 $("#form-msg").onsubmit = e => { e.preventDefault(); enviar($("#txt").value); };
 $("#txt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviar($("#txt").value); } };
