@@ -36,8 +36,12 @@ function desenhar() {
   $("#bt-render").textContent = e === "pronto" && innerWidth > 900 ? "Renderizar de novo" : "Renderizar";
   $$("#fontes button")[2].disabled = e !== "pronto" && !J.saida;
   const sobre = $("#sobre");
-  if (!J.midia) { sobre.hidden = false; sobre.innerHTML = `<div><b>${NOMES[e] || e}…</b><br>${e === "erro" ? esc(J.erro) : "O Rigel está transcrevendo e procurando as chamadas. Em CPU leva perto da duração do vídeo."}</div>`; }
+  if (!J.midia) { sobre.hidden = false; sobre.innerHTML = `<div><b>${NOMES[e] || e}…</b><br>${e === "erro" ? esc(J.erro) : "Abrindo o vídeo… em segundos ele aparece aqui."}</div>`; }
   else sobre.hidden = true;
+  /* 01/12: análise não trava mais o editor — aviso discreto com a porcentagem real */
+  const fa = $("#fase-analise");
+  if (fa) { fa.hidden = e !== "analisando"; fa.innerHTML = e === "analisando" ? `<b>${esc(J.fase || "Analisando")} · ${Math.round(J.progresso || 0)}%</b> — você já pode assistir, ouvir e cortar. Os cortes automáticos (chamadas) aparecem quando terminar.` : ""; }
+  if (e === "analisando") $("#etapa").textContent = `Analisando ${Math.round(J.progresso || 0)}%`;
   if (J.midia) {
     const dur = J.midia.duracao, corte = cortesAtivos().reduce((s, [a, b]) => s + b - a, 0);
     $("#durs").textContent = `Original ${mmss(dur)} · editado ≈ ${mmss(dur - corte)}`;
@@ -52,7 +56,7 @@ async function atualizar() { const d = await api("/api/job/" + ID); if (d) { J =
 /* ---------------- vídeo */
 function fonteVideo() {
   if (!J.midia) return;
-  const src = fonte === "final" && J.saida ? `/job/${ID}/arquivo/${J.saida}?v=${J.renderizado_em || 0}` : `/job/${ID}/original`;
+  const src = fonte === "final" && J.saida ? `/job/${ID}/arquivo/${J.saida}?v=${J.renderizado_em || 0}` : `/job/${ID}/original?p=${J.previa ? 1 : 0}`;
   if (src !== srcAtual) { const t = fonte === "final" ? 0 : v.currentTime; srcAtual = src; v.src = src; v.currentTime = t; }
   $$("#fontes button").forEach(b => b.classList.toggle("on", b.dataset.f === fonte));
   $("#tl").style.opacity = fonte === "final" ? .35 : 1;
@@ -75,7 +79,7 @@ function timeline() {
   if (!J.midia) return;
   const dur = J.midia.duracao, z = +$("#zoom").value;
   $("#tlin").style.width = (z * 100) + "%";
-  $("#tr-v").style.backgroundImage = `url(/job/${ID}/arquivo/tira.jpg)`;
+  $("#tr-v").style.backgroundImage = `url(/job/${ID}/arquivo/tira.jpg?v=${J.tira ? 1 : 0})`;
   $("#tr-a").style.backgroundImage = `url(/job/${ID}/arquivo/onda.png)`;
   const largura = $("#tl").clientWidth * z, passos = [1,2,5,10,15,30,60,120,300,600,900,1800];
   const passo = passos.find(p => largura / (dur / p) > 70) || 3600;
@@ -177,7 +181,9 @@ const CHIPS = {rapido: ["ajuda", "lista", "sem pausas", "corta os primeiros 10 s
 function chat() {
   const m = (J.chat || []).map(x => `<div class="msg ${x.de} ${x.modo === "ia" ? "ia" : ""}">${esc(x.texto)}${x.uso ? `<span class="uso">${esc(x.uso.modelo)} · ${x.uso.entrada}+${x.uso.saida} tokens cobrados na sua conta</span>` : ""}</div>`).join("");
   const box = $("#msgs"), fim = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  if (box.dataset.n != (J.chat || []).length) { box.innerHTML = m || `<div class="msg rigel">Oi! Eu sou o Rigel. Escreva “ajuda” para ver o que eu entendo.</div>`; box.dataset.n = (J.chat || []).length; if (fim || true) box.scrollTop = box.scrollHeight; }
+  /* 01/12: redesenha quando muda o CONTEÚDO (antes só a quantidade: o "…" nunca virava a resposta) */
+  const ass = (J.chat || []).length + "|" + ((J.chat || []).slice(-1)[0] || {}).texto;
+  if (box.dataset.n !== ass) { box.innerHTML = m || `<div class="msg rigel">Oi! Eu sou o Rigel. Escreva “ajuda” para ver o que eu entendo.</div>`; box.dataset.n = ass; if (fim || true) box.scrollTop = box.scrollHeight; }
 }
 function chips() { $("#chips").innerHTML = CHIPS[modo].map(c => `<button type="button">${esc(c)}</button>`).join(""); $$("#chips button").forEach(b => b.onclick = () => enviar(b.textContent)); }
 function trocarModo(m) {
@@ -199,7 +205,7 @@ $$(".modo button").forEach(b => b.onclick = () => trocarModo(b.dataset.m));
 async function enviar(texto) {
   texto = (texto || "").trim(); if (!texto) return;
   /* 01/12: nunca descartar em silêncio — explica no chat e mantém o texto no campo */
-  const avisa = m => { J.chat = [...(J.chat || []), {de: "voce", modo, texto}, {de: "rigel", modo: "rapido", texto: m}]; $("#chat").dataset.n = ""; chat(); };
+  const avisa = m => { J.chat = [...(J.chat || []), {de: "voce", modo, texto}, {de: "rigel", modo: "rapido", texto: m}]; chat(); };
   if (!J || !J.midia) { avisa("O vídeo ainda está sendo preparado. Assim que a análise terminar, mande de novo (o texto ficou no campo)."); return; }
   if (modo === "ia" && !RIGEL.temIA) { avisa("A conversa com IA precisa da sua chave em Configurações. Mandei como comando rápido:"); trocarModo("rapido"); modo = "rapido"; }
   $("#txt").value = "";

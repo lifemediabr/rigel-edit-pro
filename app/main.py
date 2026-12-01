@@ -160,30 +160,48 @@ def tarefa_dublar(it, para, provedor, usuario):
 
 
 def tarefa_analisar(job):
+    """01/12: o editor funciona JÁ — vídeo, linha do tempo, onda e pausas saem em segundos; a transcrição vem depois,
+    com porcentagem real, e os cortes que você fizer enquanto isso são mantidos."""
     pasta = JOBS / job["id"]
+    jid = job["id"]
     arq = Path(job["arquivo"])
-    job["etapa"] = "analisando"; gravar_job(job)
-    job["midia"] = P.analisar_midia(arq)
-    transc = P.transcrever(arq, pasta, MODELO, job.get("idioma") or None)
-    cortes = P.achar_chamadas(transc)
-    fim = P.sugerir_tela_final(transc, job["midia"]["duracao"])
+    midia = P.analisar_midia(arq)
+    mexer_job(jid, etapa="analisando", midia=midia, fase="Preparando o vídeo", progresso=2)
+    if not P.navegador_toca(midia) and not (pasta / "previa.mp4").exists():
+        mexer_job(jid, fase="Preparando a prévia para o navegador (formato do arquivo não toca direto)")
+        P.previa_navegador(arq, pasta / "previa.mp4")
+        mexer_job(jid, previa="previa.mp4")
+    P.forma_de_onda(arq, pasta / "onda.png")  # áudio: rápido
+    mexer_job(jid, silencios=P.achar_silencios(arq, midia["duracao"]), fase="Montando a linha do tempo", progresso=4)
+    P.tira_de_quadros(arq, midia["duracao"], pasta / "tira.jpg")
+    mexer_job(jid, fase="Transcrevendo", progresso=5, tira=True)
+    ult = [0.0]
+
+    def prog(p):
+        if time.time() - ult[0] > 3:
+            ult[0] = time.time(); mexer_job(jid, progresso=round(5 + p * 0.9))
+    transc = P.transcrever(arq, pasta, MODELO, job.get("idioma") or None, prog, midia["duracao"])
+    mexer_job(jid, fase="Procurando as chamadas", progresso=96)
+    auto = P.achar_chamadas(transc)
+    fim = P.sugerir_tela_final(transc, midia["duracao"])
     if fim:
-        cortes.append(fim)
+        auto.append(fim)
     (pasta / "quadros").mkdir(exist_ok=True)
-    for i, c in enumerate(sorted(cortes, key=lambda c: c["t0"])):
+    for i, c in enumerate(sorted(auto, key=lambda c: c["t0"])):
         c["id"] = f"c{i}"
         q = pasta / "quadros" / f"{c['id']}.jpg"
         P.quadro(arq, (c["t0"] + min(c["t1"], c["t0"] + 4)) / 2, q)
         c["quadro"] = q.name
-    P.tira_de_quadros(arq, job["midia"]["duracao"], pasta / "tira.jpg")
-    P.forma_de_onda(arq, pasta / "onda.png")
-    job.update(cortes=sorted(cortes, key=lambda c: c["t0"]), silencios=P.achar_silencios(arq, job["midia"]["duracao"]),
-               idioma_detectado=transc.get("idioma"), etapa="revisao")
-    job.setdefault("chat", []).append({"de": "rigel", "modo": "rapido", "texto":
-        f"Analisei o vídeo. Achei {len([c for c in cortes if c['tipo'] == 'chamada'])} chamadas"
-        f"{', a tela final' if fim else ''} e {len(job['silencios'])} pausas longas. "
-        "Confira na lista ou me diga o que mudar. Escreva “ajuda” para ver os comandos."})
-    gravar_job(job)
+    with TRAVA:  # junta com o que o usuário já cortou durante a análise
+        j = ler_job(jid)
+        manuais = [c for c in j.get("cortes", []) if c.get("tipo") == "manual"]
+        j.update(cortes=sorted(auto + manuais, key=lambda c: c["t0"]), idioma_detectado=transc.get("idioma"),
+                 etapa="revisao", fase="", progresso=100)
+        j.setdefault("chat", []).append({"de": "rigel", "modo": "rapido", "texto":
+            f"Analisei o vídeo. Achei {len([c for c in auto if c['tipo'] == 'chamada'])} chamadas"
+            f"{', a tela final' if fim else ''} e {len(j.get('silencios', []))} pausas longas. "
+            "Confira na lista ou me diga o que mudar. Escreva “ajuda” para ver os comandos."})
+        gravar_job(j)
 
 
 def tarefa_render(job):
@@ -195,7 +213,7 @@ def tarefa_render(job):
     def prog(p):
         if time.time() - ult[0] > 2:
             ult[0] = time.time(); mexer_job(jid, progresso=round(p))
-    cortes = job["cortes"] + (job["silencios"] if job.get("usar_silencios", True) else [])
+    cortes = job.get("cortes", []) + (job.get("silencios", []) if job.get("usar_silencios", True) else [])
     saida, segs, dur = P.renderizar(Path(job["arquivo"]), pasta, cortes, job["midia"]["duracao"],
                                     job.get("look", "docu"), job.get("destino", "playout"), prog, realce=bool(job.get("realce")))
     arq = Path(job["arquivo"])
@@ -265,7 +283,7 @@ def criar_job_de_item(it, arquivo, titulo=None):
     (JOBS / jid).mkdir(parents=True)
     job = {"id": jid, "criado": time.time(), "titulo": titulo or it.get("titulo"), "item": it["id"],
            "arquivo": arquivo, "look": "docu", "destino": "playout", "usar_silencios": True, "etapa": "fila",
-           "canal": it.get("canal", "Raíces"), "chat": []}
+           "canal": it.get("canal", "Raíces"), "chat": [], "cortes": [], "silencios": []}
     gravar_job(job)
     fila.put(("analisar", jid))
     return job
@@ -609,7 +627,7 @@ async def api_corte(jid: str, req: Request):
 def _api_corte(jid, d):
     job = ler_job(jid)
     C._guardar(job)
-    for c in job["cortes"]:
+    for c in job.setdefault("cortes", []):
         if c["id"] == d.get("id"):
             c["ativo"] = bool(d.get("ativo"))
     for k in ("usar_silencios", "look", "destino"):
@@ -627,6 +645,7 @@ async def api_mensagem(jid: str, req: Request):
     if not texto or not job or not job.get("midia"):
         return _estado(job)
     job.setdefault("chat", []).append({"de": "voce", "modo": modo, "texto": texto})
+    job.setdefault("cortes", []); job.setdefault("silencios", [])  # projeto ainda em análise
     acao, uso = None, None
     try:
         if modo == "ia":
@@ -681,6 +700,8 @@ def job_original(jid: str, baixar: int = 0):
     job = ler_job(jid)
     if not job:
         return JSONResponse({}, 404)
+    if not baixar and job.get("previa") and (JOBS / jid / job["previa"]).exists():  # formato que o navegador não toca
+        return FileResponse(JOBS / jid / job["previa"])
     return FileResponse(job["arquivo"], filename=Path(job["arquivo"]).name if baixar else None)
 
 

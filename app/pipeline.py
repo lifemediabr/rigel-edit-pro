@@ -275,11 +275,25 @@ def analisar_midia(arq):
         "duracao": float(d["format"]["duration"]),
         "largura": v["width"], "altura": v["height"],
         "fps": round(float(num) / float(den or 1), 3),
+        "vcodec": v.get("codec_name", ""), "acodec": a.get("codec_name", ""), "formato": d["format"].get("format_name", ""),
     }
 
 
+def navegador_toca(m):
+    """O navegador toca este arquivo direto? (H.264/AAC/MP3 em MP4/MOV). Senão, o Rigel faz uma prévia leve."""
+    return m.get("vcodec") == "h264" and m.get("acodec") in ("aac", "mp3") and "mp4" in (m.get("formato") or "")
+
+
+def previa_navegador(arq, destino: Path):
+    """Prévia leve para assistir no editor (720p H.264, rápida); o render final usa sempre o original."""
+    run(["nice", "-n", "5", "ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(arq), "-vf", "scale=-2:'min(720,ih)'",
+         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-g", "50", "-c:a", "aac", "-b:a", "128k",
+         "-ac", "2", "-movflags", "+faststart", str(destino)])
+    return destino
+
+
 # ---------------------------------------------------------------- transcrição
-def transcrever(arq, pasta: Path, modelo="small", idioma=None):
+def transcrever(arq, pasta: Path, modelo="small", idioma=None, progresso=None, duracao=0):
     """Whisper local (faster-whisper) com tempo por palavra. Cache em transcricao.json."""
     cache = pasta / "transcricao.json"
     if cache.exists():
@@ -287,10 +301,18 @@ def transcrever(arq, pasta: Path, modelo="small", idioma=None):
     wav = pasta / "audio16k.wav"
     run(["ffmpeg", "-y", "-v", "error", "-i", str(arq), "-vn", "-ac", "1", "-ar", "16000", str(wav)])
     from faster_whisper import WhisperModel
-    m = WhisperModel(modelo, device="cpu", compute_type="int8")
-    segs, info = m.transcribe(str(wav), language=idioma or None, word_timestamps=True, vad_filter=True)
+    # 01/12: todos os núcleos e, se a versão tiver, transcrição em lotes (bem mais rápida em CPU)
+    m = WhisperModel(modelo, device="cpu", compute_type="int8", cpu_threads=max(1, os.cpu_count() or 1))
+    try:
+        from faster_whisper import BatchedInferencePipeline
+        segs, info = BatchedInferencePipeline(model=m).transcribe(str(wav), language=idioma or None, word_timestamps=True,
+                                                                   vad_filter=True, batch_size=8)
+    except ImportError:
+        segs, info = m.transcribe(str(wav), language=idioma or None, word_timestamps=True, vad_filter=True)
     palavras = []
     for s in segs:
+        if progresso and duracao:
+            progresso(min(99, s.end / duracao * 100))
         for w in s.words or []:
             palavras.append({"t0": round(w.start, 3), "t1": round(w.end, 3), "w": w.word.strip()})
     out = {"idioma": info.language, "palavras": palavras}
