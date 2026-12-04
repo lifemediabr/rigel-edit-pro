@@ -103,7 +103,20 @@ def novo_id():
 
 # ---------------------------------------------------------------- fila única (um trabalho pesado por vez)
 fila: "queue.Queue[tuple]" = queue.Queue()         # edição: analisar, renderizar, clipes
-fila_rapida: "queue.Queue[tuple]" = queue.Queue()  # 01/12: baixar, legendar, dublar (não esperam a edição)
+fila_rapida: "queue.Queue[tuple]" = queue.Queue()  # 01/12: baixar, legendar, traduzir (não esperam a edição)
+fila_lenta: "queue.Queue[tuple]" = queue.Queue()   # 04/12: dublagem (horas no servidor) em fila própria: não segura mais legenda/tradução
+_TRAVAS: dict = {}                                   # 04/12: um trabalho por vídeo por vez (duas filas não gravam o mesmo vídeo juntas)
+
+
+def enfileirar(t):
+    """04/12 (Kennedy: "24 horas para legendar"): dublagem vai para a fila lenta; o resto, para a rápida."""
+    tipo = t[0]
+    lenta = tipo == "dublar" or (tipo == "pacote" and len(t) > 3 and t[3] != "legenda")
+    (fila_lenta if lenta else fila_rapida).put(t)
+
+
+def _trava(ident):
+    return _TRAVAS.setdefault(ident, threading.Lock())
 
 
 def tarefa_baixar(it):
@@ -129,13 +142,13 @@ def tarefa_baixar(it):
             it["aviso_audio"] = f"O YouTube não tem áudio em {nome} neste vídeo: veio o original ({orig})."
             if it.get("dublar_se_faltar"):
                 it["aviso_audio"] += " Dublando no Rigel (grátis)…"
-                fila_rapida.put(("pacote", it["id"], ped, "audio", "gratis", "baixo", it.get("pedido_usuario")))
+                enfileirar(("pacote", it["id"], ped, "audio", "gratis", "baixo", it.get("pedido_usuario")))
     it["etapa"] = "pronto"; gravar_item(it)
     if it.get("editar_depois"):
         criar_job_de_item(it, it["versoes"][0]["arquivo"])
     # 01/12: escolhido na subida — só legenda ou só dublagem, direto (sem passar pela edição)
     if it.get("pedido") == "traduzir":
-        fila_rapida.put(("pacote", it["id"], it.get("pedido_idioma") or "pt", it.get("pedido_oque") or "legenda",
+        enfileirar(("pacote", it["id"], it.get("pedido_idioma") or "pt", it.get("pedido_oque") or "legenda",
                          it.get("pedido_provedor") or "gratis", it.get("pedido_posicao") or "baixo", it.get("pedido_usuario")))
 
 
@@ -315,9 +328,14 @@ def tarefa_clipes(job):
 def trabalhador(f):
     while True:
         tipo, ident, *extra = f.get()
+        with _trava(ident):
+            _executar(tipo, ident, extra)
+
+
+def _executar(tipo, ident, extra):
         alvo = ler_item(ident) if tipo in ("baixar", "traduzir", "dublar", "pacote") else ler_job(ident)
         if not alvo:
-            continue
+            return
         try:
             {"baixar": lambda: tarefa_baixar(alvo), "traduzir": lambda: tarefa_traduzir(alvo, *extra),
              "pacote": lambda: tarefa_pacote(alvo, *extra),
@@ -336,7 +354,7 @@ def trabalhador(f):
 def retomar():
     for it in lista_bib():
         if it["etapa"] in ("fila", "baixando"):
-            fila_rapida.put(("baixar", it["id"]))
+            enfileirar(("baixar", it["id"]))
         elif it["etapa"] in ("traduzindo", "dublando", "legendando"):
             it.update(etapa="erro", erro="O servidor reiniciou no meio. Peça de novo."); gravar_item(it)
     for j in lista_jobs():
@@ -348,6 +366,7 @@ def retomar():
 
 threading.Thread(target=trabalhador, args=(fila,), daemon=True).start()
 threading.Thread(target=trabalhador, args=(fila_rapida,), daemon=True).start()
+threading.Thread(target=trabalhador, args=(fila_lenta,), daemon=True).start()
 retomar()
 
 
@@ -534,7 +553,7 @@ async def importar(link: str = Form(""), titulo: str = Form(""), idioma: str = F
         shutil.rmtree(pasta)
         return RedirectResponse("/?erro=sem_video", 303)
     gravar_item(it)
-    fila_rapida.put(("baixar", lid))
+    enfileirar(("baixar", lid))
     return RedirectResponse("/#biblioteca", 303)
 
 
@@ -594,9 +613,9 @@ def bib_traduzir(req: Request, lid: str, para: str = Form(...), queimar: str = F
     if oque in ("audio", "ambos"):
         if provedor not in ("piper", "gratis") and not confirmo:
             return RedirectResponse("/#biblioteca", 303)
-        fila_rapida.put(("pacote", lid, para, oque, provedor, posicao if posicao in P.POSICOES else "baixo", usuario(req)))
+        enfileirar(("pacote", lid, para, oque, provedor, posicao if posicao in P.POSICOES else "baixo", usuario(req)))
     else:
-        fila_rapida.put(("traduzir", lid, para, bool(queimar) or oque == "legenda", posicao if posicao in P.POSICOES else "baixo"))
+        enfileirar(("traduzir", lid, para, bool(queimar) or oque == "legenda", posicao if posicao in P.POSICOES else "baixo"))
     return RedirectResponse("/#biblioteca", 303)
 
 
@@ -632,7 +651,7 @@ async def bib_estimar(req: Request, lid: str):
 def bib_dublar(req: Request, lid: str, para: str = Form(...), provedor: str = Form("piper"), confirmo: str = Form("")):
     if provedor != "piper" and not confirmo:
         return RedirectResponse("/#biblioteca", 303)
-    fila_rapida.put(("dublar", lid, para, provedor, usuario(req)))
+    enfileirar(("dublar", lid, para, provedor, usuario(req)))
     return RedirectResponse("/#biblioteca", 303)
 
 
@@ -749,12 +768,12 @@ async def api_mensagem(jid: str, req: Request):
                 novo[k] = job[k]
         if isinstance(acao, tuple) and novo.get("item"):  # 01/12: legenda/dublagem pedida no chat do editor
             if acao[0] == "legendar":
-                fila_rapida.put(("traduzir", novo["item"], acao[1], True, acao[2]))
+                enfileirar(("traduzir", novo["item"], acao[1], True, acao[2]))
             elif acao[0] == "dublar" and acao[4] == "gratis":
-                fila_rapida.put(("pacote", novo["item"], acao[1], acao[3], "gratis", acao[2], usuario(req)))
+                enfileirar(("pacote", novo["item"], acao[1], acao[3], "gratis", acao[2], usuario(req)))
             elif acao[0] == "dublar":
                 if cfg_usuario(usuario(req)).get("eleven_chave"):
-                    fila_rapida.put(("pacote", novo["item"], acao[1], acao[3], "ia", acao[2], usuario(req)))
+                    enfileirar(("pacote", novo["item"], acao[1], acao[3], "ia", acao[2], usuario(req)))
                 else:
                     novo["chat"][-1]["texto"] = "Para a dublagem IA, cadastre antes a sua chave da ElevenLabs em Configurações (menu do topo). Nada foi cobrado."
         if acao == "renderizar" and novo["etapa"] not in ("fila", "renderizando"):

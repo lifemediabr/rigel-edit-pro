@@ -2,10 +2,13 @@ services:
   rigel:
     build: .
     restart: unless-stopped
-    # teto de 2 núcleos e prioridade baixa: o playout tem prioridade no servidor
-    cpus: "2"
-    cpu_shares: 256
+    # 04/12: servidor só tem Rigel + Music Play; Rigel é prioridade. 3 núcleos, 1 fica livre
+    cpus: "3"
     env_file: .env
+    # threads do torch/whisper/demucs = teto de núcleos (evita estrangulamento)
+    environment:
+      - OMP_NUM_THREADS=3
+      - MKL_NUM_THREADS=3
     volumes:
       - ./dados:/dados
     expose:

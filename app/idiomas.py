@@ -124,7 +124,7 @@ def _separar_trilha(video: Path, tmp: Path):
     P.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video), "-vn", "-ac", "2", "-ar", "44100", str(wav)])
     trilha, voz = None, wav
     try:
-        P.run(["python3", "-m", "demucs", "--two-stems=vocals", "-n", "htdemucs", "-j", str(max(1, (os.cpu_count() or 2) // 2)),
+        P.run(["python3", "-m", "demucs", "--two-stems=vocals", "-n", "htdemucs", "-j", str(max(1, P.ncpu() // 2)),
                "-o", str(tmp / "sep"), str(wav)])
         d = next((tmp / "sep").rglob("no_vocals.wav"))
         trilha, voz = d, d.parent / "vocals.wav"

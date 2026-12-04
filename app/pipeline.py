@@ -293,6 +293,12 @@ def previa_navegador(arq, destino: Path):
 
 
 # ---------------------------------------------------------------- transcrição
+def ncpu():
+    """04/12: núcleos que o container PODE usar (cota do docker), não os do servidor: 4 threads numa cota de 2 deixavam
+    a transcrição e a dublagem mais lentas."""
+    return _nucleos()
+
+
 def transcrever(arq, pasta: Path, modelo="small", idioma=None, progresso=None, duracao=0):
     """Whisper local (faster-whisper) com tempo por palavra. Cache em transcricao.json."""
     cache = pasta / "transcricao.json"
@@ -302,7 +308,7 @@ def transcrever(arq, pasta: Path, modelo="small", idioma=None, progresso=None, d
     run(["ffmpeg", "-y", "-v", "error", "-i", str(arq), "-vn", "-ac", "1", "-ar", "16000", str(wav)])
     from faster_whisper import WhisperModel
     # 01/12: todos os núcleos e, se a versão tiver, transcrição em lotes (bem mais rápida em CPU)
-    m = WhisperModel(modelo, device="cpu", compute_type="int8", cpu_threads=max(1, os.cpu_count() or 1))
+    m = WhisperModel(modelo, device="cpu", compute_type="int8", cpu_threads=ncpu())
     try:
         from faster_whisper import BatchedInferencePipeline
         segs, info = BatchedInferencePipeline(model=m).transcribe(str(wav), language=idioma or None, word_timestamps=True,
