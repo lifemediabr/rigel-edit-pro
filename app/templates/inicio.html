@@ -85,12 +85,12 @@
    </form></details>
  </aside>
 
- <section>
+ <section id="lista-viva">
   <div class="secao" id="biblioteca"><h2>Biblioteca</h2><span class="mu">{{ itens|length }} vídeos</span></div>
   {% if not itens %}<div class="vazio">Nada aqui ainda. Cole um link ao lado.</div>{% endif %}
   <div class="grade">
   {% for it in itens %}
-   <article class="midia">
+   <article class="midia" data-card="b-{{ it.id }}" data-etapa="{{ it.etapa }}{{ it.progresso or '' }}{{ (it.versoes or [])|length }}{{ it.aviso_audio or '' }}">
     <div class="capa">
      {% if it.etapa != 'fila' and it.etapa != 'baixando' %}<img src="/biblioteca/{{ it.id }}/arquivo/video.jpg" alt="" loading="lazy" onerror="this.remove()">{% endif %}
      {% if it.duracao %}<span class="dur">{{ it.duracao|mmss }}</span>{% endif %}
@@ -116,7 +116,7 @@
      <form method="post" action="/biblioteca/{{ it.id }}/apagar" data-confirma="Apagar este vídeo da biblioteca?" style="margin-top:8px"><button class="btn perigo" style="min-height:34px;padding:6px 14px;font-size:13px">Apagar</button></form>
     </div>
     {% if it.versoes %}
-    <details class="mais">
+    <details class="mais" open>
      <summary>Idiomas e arquivos</summary>
      <form method="post" action="/biblioteca/{{ it.id }}/traduzir" class="dublar trad" data-id="{{ it.id }}">
       {% set pre = '' %}{% include "_traduzir.html" %}
@@ -137,7 +137,7 @@
   {% if not jobs %}<div class="vazio">Escolha um vídeo da biblioteca e toque em “Editar no Rigel”.</div>{% endif %}
   <div class="proj">
   {% for j in jobs %}
-   <div class="midia" style="display:flex;flex-direction:column">
+   <div class="midia" style="display:flex;flex-direction:column" data-card="j-{{ j.id }}" data-etapa="{{ j.etapa }}{{ j.progresso or '' }}">
    <a href="/editor/{{ j.id }}" style="color:inherit;text-decoration:none;display:block">
     <div class="capa">
      {% if j.item %}<img src="/biblioteca/{{ j.item }}/arquivo/video.jpg" alt="" loading="lazy" onerror="this.remove()">{% endif %}
@@ -164,7 +164,7 @@
 <script>
 {
 const modal=document.getElementById('custo'),txt=document.getElementById('custo-txt');let alvo=null;
-document.querySelectorAll('form.dublar').forEach(f=>f.addEventListener('submit',async e=>{
+function ligarCusto(f){ if(f.dataset.lig) return; f.dataset.lig=1; f.addEventListener('submit',async e=>{
   if(f.provedor.value!=='ia'&&f.provedor.value!=='eleven'||f.confirmo.value||(f.oque&&f.oque.value==='legenda'))return;
   e.preventDefault();
   const r=await fetch('/api/biblioteca/'+f.dataset.id+'/estimar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({para:f.para.value,provedor:f.provedor.value})});
@@ -172,14 +172,18 @@ document.querySelectorAll('form.dublar').forEach(f=>f.addEventListener('submit',
   if(d.erro){txt.textContent=d.erro;document.getElementById('custo-sim').hidden=true}
   else{txt.textContent=d.custo+' — '+d.base+'.';document.getElementById('custo-sim').hidden=false}
   alvo=f;modal.classList.add('on');
-}));
+}); }
+function ligarTrad(b){ if(b.dataset.lig) return; b.dataset.lig=1; const f=()=>{ const o=b.querySelector('[data-oque]:checked').value;
+  b.querySelector('.so-legenda').hidden=o==='audio'; b.querySelector('.so-audio').hidden=o==='legenda'; };
+  b.querySelectorAll('[data-oque]').forEach(r=>r.addEventListener('change',f)); f(); }
+window.ligarTudo=root=>{ root.querySelectorAll('form.dublar').forEach(ligarCusto); root.querySelectorAll('.bloco-trad').forEach(ligarTrad);
+  root.querySelectorAll('form[action$="/editar"]').forEach(f=>{ if(f.dataset.lig) return; f.dataset.lig=1; f.addEventListener('submit',()=>{const b=f.querySelector('button'); if(b){b.disabled=true;b.textContent='Abrindo…';}}); }); };
+ligarTudo(document);
 document.getElementById('custo-nao').onclick=()=>modal.classList.remove('on');
 document.getElementById('custo-sim').onclick=()=>{alvo.confirmo.value='1';alvo.submit()};
 {const sy=document.getElementById('idioma-yt'),dc=document.getElementById('dub-faltar'); if(sy&&dc){const f=()=>dc.hidden=!sy.value; sy.addEventListener('change',f); f();}}
 /* 01/12: bloco Traduzir — mostra só o que vale para a escolha (legenda, áudio ou os dois) */
-document.querySelectorAll('.bloco-trad').forEach(b=>{ const f=()=>{ const o=b.querySelector('[data-oque]:checked').value;
-  b.querySelector('.so-legenda').hidden=o==='audio'; b.querySelector('.so-audio').hidden=o==='legenda'; };
-  b.querySelectorAll('[data-oque]').forEach(r=>r.addEventListener('change',f)); f(); });
+
 /* 01/12: subida em pedaços de 8 MB, 4 ao mesmo tempo (link longo Brasil → Europa fica bem mais rápido); pedaço que falha vai de novo */
 const fi=document.querySelector('form[action="/importar"]');
 fi.querySelectorAll('input[name=destino]').forEach(r=>r.addEventListener('change',()=>{document.getElementById('pedido-idioma').hidden=fi.destino.value!=='traduzir'}));
@@ -200,8 +204,30 @@ fi.addEventListener('submit',async e=>{
     fi.envio.value=d.id; fi.envio_nome.value=arq.name; fi.arquivo.value=''; pr.textContent='Enviado. Abrindo…'; fi.submit();
   }catch(err){ pr.textContent='Não consegui enviar: '+err.message+'. Tente de novo.'; bt.disabled=false; }
 });
-document.querySelectorAll('form[action$="/editar"]').forEach(f=>f.addEventListener('submit',()=>{const b=f.querySelector('button'); if(b){b.disabled=true;b.textContent='Abrindo…';}}));
-if([...document.querySelectorAll('.est')].some(x=>/Baixando|Na fila|Traduzindo|Dublando|Legendando|Analisando|Renderizando/.test(x.textContent)))setTimeout(()=>location.reload(),6000);
+
+/* 04/12 (Kennedy: "a janela encolhe antes de eu terminar"): NADA de recarregar a página. A cada 6 s troca só os cartões que
+   mudaram de etapa; nunca o formulário de subida, nunca o cartão em que você está mexendo (foco ou seleção dentro dele). */
+const ocupado=()=>[...document.querySelectorAll('.est')].some(x=>/Baixando|Na fila|Traduzindo|Dublando|Gravando|Analisando|Renderizando/.test(x.textContent));
+async function viva(){
+  try{
+    if(document.hidden||!ocupado()) return;
+    const h=await (await fetch(location.pathname,{cache:'no-store'})).text();
+    const novo=new DOMParser().parseFromString(h,'text/html');
+    novo.querySelectorAll('[data-card]').forEach(n=>{
+      const k=n.dataset.card, v=document.querySelector('[data-card="'+k+'"]');
+      if(!v) return;
+      if(v.dataset.etapa===n.dataset.etapa) return;
+      if(v.contains(document.activeElement)&&document.activeElement!==document.body) return;   // você está mexendo nele
+      const c=document.importNode(n,true); v.replaceWith(c); ligarTudo(c);
+    });
+    const qa=[...document.querySelectorAll('[data-card]')].length, qn=novo.querySelectorAll('[data-card]').length;
+    if(qa!==qn&&!document.querySelector('#lista-viva').contains(document.activeElement)){   // apareceu/sumiu vídeo: troca só a lista
+      const L=document.importNode(novo.getElementById('lista-viva'),true); document.getElementById('lista-viva').replaceWith(L); ligarTudo(L);
+    }
+  }catch(e){}
+  finally{ setTimeout(viva,6000); }
+}
+setTimeout(viva,6000);
 }
 </script>
 {% endblock %}
