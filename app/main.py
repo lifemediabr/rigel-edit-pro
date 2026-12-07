@@ -17,6 +17,7 @@ import ia as IA
 BASE = Path(__file__).parent
 DADOS = Path(os.environ.get("RIGEL_DADOS", "/dados"))
 JOBS, BIB, USR = DADOS / "jobs", DADOS / "biblioteca", DADOS / "usuarios"
+VINHETA = DADOS / "vinheta.mp4"  # 07/12: vinheta do canal (Configurações), usada por "abre/fecha com a vinheta"
 for d in (JOBS, BIB, USR):
     d.mkdir(parents=True, exist_ok=True)
 SEGREDO = os.environ.get("RIGEL_SEGREDO") or secrets.token_hex(32)
@@ -301,14 +302,19 @@ def tarefa_render(job):
         if time.time() - ult[0] > 2:
             ult[0] = time.time(); mexer_job(jid, progresso=round(p))
     cortes = job.get("cortes", []) + (job.get("silencios", []) if job.get("usar_silencios", True) else [])
+    vin = job.get("vinheta") or {}
+    if (vin.get("inicio") or vin.get("fim")) and not VINHETA.exists():
+        raise RuntimeError("Pediram vinheta, mas nenhuma foi enviada. Envie a vinheta do canal em Configurações e renderize de novo.")
     saida, segs, dur = P.renderizar(Path(job["arquivo"]), pasta, cortes, job["midia"]["duracao"],
-                                    job.get("look", "docu"), job.get("destino", "playout"), prog, realce=bool(job.get("realce")))
+                                    job.get("look", "docu"), job.get("destino", "playout"), prog, realce=bool(job.get("realce")),
+                                    vinheta=VINHETA if VINHETA.exists() else None, vin_inicio=bool(vin.get("inicio")), vin_fim=bool(vin.get("fim")))
     arq = Path(job["arquivo"])
     P.gerar_edl(segs, arq.name, job["midia"]["fps"], pasta / "rigel_davinci.edl")
     P.gerar_xml_fcp7(segs, arq, job["midia"], pasta / "rigel_filmora_davinci_premiere.xml", job.get("titulo") or "Rigel")
     tr = _ler(pasta / "transcricao.json") or {}
     if tr.get("palavras"):
-        P.srt_editado(tr["palavras"], segs, pasta / "rigel_legenda.srt")
+        ini = P.duracao(VINHETA) if vin.get("inicio") and VINHETA.exists() else 0.0
+        P.srt_editado(tr["palavras"], segs, pasta / "rigel_legenda.srt", round(ini * P.FPS) / P.FPS)
     (pasta / "rigel_clipes_capcut.zip").unlink(missing_ok=True)
     with TRAVA:
         j = ler_job(jid)
@@ -370,6 +376,26 @@ threading.Thread(target=trabalhador, args=(fila,), daemon=True).start()
 threading.Thread(target=trabalhador, args=(fila_rapida,), daemon=True).start()
 threading.Thread(target=trabalhador, args=(fila_lenta,), daemon=True).start()
 retomar()
+
+
+def criar_resumo(job, trechos, soma, abre, fecha):
+    """07/12: projeto novo com só os trechos escolhidos (o projeto de origem não muda). Reaproveita transcrição e linha do tempo."""
+    jid = novo_id()
+    pasta, origem = JOBS / jid, JOBS / job["id"]
+    pasta.mkdir(parents=True)
+    for n in ("transcricao.json", "onda.png", "tira.jpg", "previa.mp4"):
+        if (origem / n).exists():
+            shutil.copy2(origem / n, pasta / n)
+    dur = job["midia"]["duracao"]
+    nj = {k: job.get(k) for k in ("item", "arquivo", "midia", "look", "destino", "realce", "canal", "idioma", "idioma_detectado", "previa", "tira")}
+    nj.update(id=jid, criado=time.time(), titulo=f"{job.get('titulo') or 'Vídeo'} · Corte {P.mmss(soma)[:5]}", etapa="fila", progresso=0,
+              usar_silencios=False, silencios=job.get("silencios") or [], cortes=C.R.cortes_de(trechos, dur),
+              vinheta={"inicio": bool(abre), "fim": bool(fecha)}, chat=[{"de": "rigel", "modo": "rapido", "texto":
+              f"Corte com os pontos mais importantes de “{job.get('titulo')}”: {len(trechos)} trechos, {P.mmss(soma)}. "
+              "Renderizando. Para ajustar: “mantém só 00:10-00:25, …”, “desfaz”, ou ligue/desligue os trechos na lista."}])
+    gravar_job(nj)
+    fila.put(("renderizar", jid))
+    return nj
 
 
 def criar_job_de_item(it, arquivo, titulo=None):
@@ -493,6 +519,7 @@ def config(req: Request, ok: str = ""):
     seguro["tem_ia"] = bool(cfg.get("ia_chave"))
     seguro["tem_eleven"] = bool(cfg.get("eleven_chave"))
     seguro["tem_cookies"] = P.COOKIES_YT.exists()
+    seguro["tem_vinheta"] = VINHETA.exists()
     return tpl.TemplateResponse(req, "config.html", {"cfg": seguro, "usuario": usuario(req), "ok": ok,
                                                      "provedores": IA.PROVEDORES})
 
@@ -519,6 +546,25 @@ async def config_salvar(req: Request):
         fd = os.open(str(P.COOKIES_YT), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as fh:
             fh.write(txt)
+    vf = f.get("vinheta")
+    if vf is not None and getattr(vf, "filename", ""):
+        tmp = DADOS / "vinheta.tmp"
+        with open(tmp, "wb") as fh:
+            while True:
+                b = await vf.read(1 << 20)
+                if not b:
+                    break
+                fh.write(b)
+        try:
+            ok = P.duracao(tmp) > 0.2 and "video" in P.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(tmp)]).stdout
+        except Exception:
+            ok = False
+        if not ok:  # vinheta sem áudio serve; sem vídeo, não
+            tmp.unlink(missing_ok=True)
+            return RedirectResponse("/config?ok=vinheta_invalida", 303)
+        os.replace(tmp, VINHETA)
+    if f.get("apagar_vinheta"):
+        VINHETA.unlink(missing_ok=True)
     if f.get("apagar_cookies"):
         P.COOKIES_YT.unlink(missing_ok=True)
     return RedirectResponse("/config?ok=1", 303)
@@ -692,6 +738,11 @@ def bib_apagar(lid: str):
     return RedirectResponse("/#biblioteca", 303)
 
 
+@app.get("/vinheta.mp4")
+def vinheta_arquivo():
+    return FileResponse(VINHETA) if VINHETA.exists() else JSONResponse({}, 404)
+
+
 @app.get("/biblioteca/{lid}/arquivo/{nome:path}")
 def bib_arquivo(lid: str, nome: str):
     return _servir(BIB / lid, nome)
@@ -803,14 +854,19 @@ async def api_mensagem(jid: str, req: Request):
     job.setdefault("chat", []).append({"de": "voce", "modo": modo, "texto": texto})
     job.setdefault("cortes", []); job.setdefault("silencios", [])  # projeto ainda em análise
     acao, uso = None, None
+    tr = _ler(JOBS / jid / "transcricao.json") or {}
+    job["palavras"] = tr.get("palavras", [])
+    cfg = cfg_usuario(usuario(req))
     try:
         if modo == "ia":
-            tr = _ler(JOBS / jid / "transcricao.json") or {}
-            job["palavras"] = tr.get("palavras", [])
-            resp, acao, uso = IA.conversar(job, cfg_usuario(usuario(req)), texto)
-            job.pop("palavras", None)
+            resp, acao, uso = IA.conversar(job, cfg, texto)
         else:
             resp, acao = C.executar(job, texto)
+            # 07/12 (Kennedy: "se eu não puder dar um comando assim, não é um editor"): não entendeu e tem chave → a IA resolve
+            if resp.startswith("Não entendi") and cfg.get("ia_chave"):
+                resp, acao, uso = IA.conversar(job, cfg, texto)
+                job["chat"][-1]["modo"] = modo = "ia"
+        job.pop("palavras", None)
     except Exception as e:
         job.pop("palavras", None)
         resp = f"⚠ {e}"
@@ -818,9 +874,15 @@ async def api_mensagem(jid: str, req: Request):
     del job["chat"][:-80]
     with TRAVA:   # junta só o que a conversa mexe com o estado mais novo (o render pode ter andado)
         novo = ler_job(jid)
-        for k in ("cortes", "usar_silencios", "look", "destino", "historico", "chat"):
+        for k in ("cortes", "usar_silencios", "look", "destino", "historico", "chat", "vinheta"):
             if k in job:
                 novo[k] = job[k]
+        if isinstance(acao, tuple) and acao[0] == "resumo":  # 07/12: corte com os pontos importantes → projeto novo e render
+            nj = criar_resumo(novo, *acao[1:])
+            novo["chat"][-1]["texto"] += f"\nAcompanhe aqui: /editor/{nj['id']}"
+            if (acao[3] or acao[4]) and not VINHETA.exists():
+                novo["chat"][-1]["texto"] += "\n⚠ Ainda não há vinheta enviada: mande o arquivo em Configurações (menu do topo) e renderize de novo o projeto novo."
+            acao = None
         if isinstance(acao, tuple) and novo.get("item"):  # 01/12: legenda/dublagem pedida no chat do editor
             if acao[0] == "legendar":
                 enfileirar(("traduzir", novo["item"], acao[1], True, acao[2]))

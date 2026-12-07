@@ -441,7 +441,7 @@ def plano_zoom(segs):
     """Alterna punch-in 110% a cada corte de chamada/manual (disfarça o salto). Tempo de saída."""
     out, t, zoom = [], 0.0, False
     for s in segs:
-        if s["apos"] in ("chamada", "manual"):
+        if s["apos"] in ("chamada", "manual", "resumo"):
             zoom = not zoom
         dur = s["t1"] - s["t0"]
         if zoom:
@@ -466,7 +466,32 @@ def _nucleos():
     return max(1, os.cpu_count() or 1)
 
 
-def renderizar(arq, pasta: Path, cortes, duracao, look="docu", destino="playout", progresso=None, realce=False):
+def duracao(arq):
+    r = run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(arq)])
+    return float(r.stdout.strip() or 0)
+
+
+def _vinheta(vin: Path, tmp: Path, lufs):
+    """07/12: vinheta do canal no padrão do render (1080p25, estéreo 48 kHz, mesmo loudness). Devolve (vídeo, áudio wav, duração)."""
+    r = run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(vin)])
+    d = json.loads(r.stdout)
+    n = max(1, int(round(float(d["format"]["duration"]) * FPS)))
+    dur = n / FPS
+    tem_audio = any(s["codec_type"] == "audio" for s in d["streams"])
+    v = tmp / "vinheta.mp4"
+    run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(vin), "-frames:v", str(n), "-an",
+         "-vf", "fps=25,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "50", "-r", str(FPS), str(v)])
+    a = tmp / "vinheta.wav"
+    fonte = (["-i", str(vin)], "[0:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=%d:TP=-1," % lufs) if tem_audio else \
+        (["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"], "[0:a]")
+    run(["ffmpeg", "-nostdin", "-y", "-v", "error", *fonte[0], "-filter_complex", f"{fonte[1]}apad,atrim=0:{dur:.4f}[a]",
+         "-map", "[a]", "-ar", str(SR), "-ac", "2", str(a)])
+    return v, a, dur
+
+
+def renderizar(arq, pasta: Path, cortes, duracao, look="docu", destino="playout", progresso=None, realce=False, vinheta=None,
+               vin_inicio=False, vin_fim=False):
     """Render por trechos (01/12): cada trecho mantido é lido direto do ponto certo (os cortados nem são decodificados),
     vários trechos em paralelo, e o áudio numa passada só (sincronia e loudness do vídeo inteiro). Junta sem recodificar."""
     import concurrent.futures as cf, threading
@@ -529,7 +554,18 @@ def renderizar(arq, pasta: Path, cortes, duracao, look="docu", destino="playout"
         fa.result()
     if erro:
         raise RuntimeError("Render falhou: " + erro[0])
-    (tmp / "lista.txt").write_text("".join(f"file 'p{k:05d}.mp4'\n" for k, *_ in trab))
+    lista = [f"p{k:05d}.mp4" for k, *_ in trab]
+    if vinheta and (vin_inicio or vin_fim):  # 07/12: vinheta do canal no começo e/ou no fim
+        vv, va, vd = _vinheta(Path(vinheta), tmp, lufs)
+        lista = ([vv.name] if vin_inicio else []) + lista + ([vv.name] if vin_fim else [])
+        ent = ([va] if vin_inicio else []) + [audio] + ([va] if vin_fim else [])
+        junto = tmp / "audio_vinheta.m4a"
+        run(["ffmpeg", "-nostdin", "-y", "-v", "error", *[x for e in ent for x in ("-i", str(e))], "-filter_complex",
+             "".join(f"[{i}:a]" for i in range(len(ent))) + f"concat=n={len(ent)}:v=0:a=1[a]", "-map", "[a]",
+             "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), str(junto)])
+        audio = junto
+        dur_final += vd * (int(vin_inicio) + int(vin_fim))
+    (tmp / "lista.txt").write_text("".join(f"file '{n}'\n" for n in lista))
     saida = pasta / "rigel_final.mp4"
     run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(tmp / "lista.txt"), "-i", str(audio),
          "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", str(saida)])
@@ -603,9 +639,9 @@ def gerar_xml_fcp7(segs, arq_original: Path, midia, destino: Path, titulo="Rigel
     return destino
 
 
-def srt_editado(palavras, segs, destino: Path):
-    """Legenda já no tempo do vídeo editado (serve para qualquer editor e para o playout)."""
-    mapa, pos = [], 0.0
+def srt_editado(palavras, segs, destino: Path, inicio=0.0):
+    """Legenda já no tempo do vídeo editado (serve para qualquer editor e para o playout). inicio = vinheta antes."""
+    mapa, pos = [], inicio
     for s in segs:
         mapa.append((s["t0"], s["t1"], pos))
         pos += s["t1"] - s["t0"]

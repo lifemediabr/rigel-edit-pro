@@ -2,6 +2,7 @@
 import copy, re, uuid
 
 from pipeline import mmss, sem_acento
+import resumo as R
 
 AJUDA = (
     "Comandos que eu entendo:\n"
@@ -18,6 +19,9 @@ AJUDA = (
     "• legenda em inglês em cima · no meio (posição)\n"
     "• dubla em espanhol (grátis) · dubla e legenda em espanhol\n"
     "• dubla em espanhol com a voz original (paga: pede confirmação)\n"
+    "• corte de 1:30 com os pontos mais importantes (vira um projeto novo e já renderiza)\n"
+    "• resumo de 1 minuto e fecha com a vinheta · abre com a vinheta · sem vinheta\n"
+    "• mantém só 00:10-00:25, 01:02-01:30\n"
     "• lista · desfaz · renderiza"
 )
 
@@ -44,7 +48,7 @@ def ordenar(job):
 
 def _guardar(job):
     h = job.setdefault("historico", [])
-    h.append(copy.deepcopy({k: job.get(k) for k in ("cortes", "usar_silencios", "look", "destino")}))
+    h.append(copy.deepcopy({k: job.get(k) for k in ("cortes", "usar_silencios", "look", "destino", "vinheta")}))
     del h[:-20]
 
 
@@ -89,7 +93,44 @@ def executar(job, frase):
     if re.search(r"\b(renderiza|renderizar|manda ver|pode renderizar|exporta|exportar|finaliza)\b", f):
         return "Mandei para o render. Acompanhe a barra no topo.", "renderizar"
 
-    m = re.search(rf"(?:corta|corte|tira|remove|apaga)\w*\s+(?:de|do|desde)?\s*{T}\s*(?:a|ate|-|ao)\s*{T}", f)
+    # 07/12: corte/resumo com os pontos mais importantes (grátis, pela transcrição) → projeto novo, já renderiza
+    faixa = re.search(rf"(?:corta|corte|tira|remove|apaga)\w*\s+(?:de|do|desde)?\s*{T}\s*(?:a|ate|-|ao)\s*{T}", f)
+    vin = R.vinheta_pedida(f)
+    if R.eh_pedido(f) and not faixa:
+        alvo = R.duracao_pedida(f)
+        if not alvo:
+            return "De quanto tempo? Ex.: “corte de 1:30 com os pontos mais importantes”.", None
+        if alvo >= dur * 0.9:
+            return f"O vídeo tem {mmss(dur)}; peça um corte menor que isso.", None
+        if not job.get("palavras"):
+            return "Ainda estou transcrevendo o vídeo; preciso do texto para achar os pontos importantes. Peça de novo quando a análise terminar.", None
+        evitar = [(c["t0"], c["t1"]) for c in job.get("cortes", []) if c.get("tipo") in ("chamada", "tela_final") and c.get("ativo")]
+        trechos = R.escolher(job["palavras"], alvo, evitar, job.get("titulo") or "", dur)
+        if not trechos:
+            return "Não achei falas suficientes para montar o resumo.", None
+        soma = sum(b - a for a, b in trechos)
+        abre, fecha = vin or (False, False)
+        return (f"Montando o corte de {mmss(soma)} com {len(trechos)} trechos mais importantes"
+                + (", abrindo com a vinheta" if abre else "") + (", fechando com a vinheta" if fecha else "")
+                + ". Vira um projeto novo (este fica como está) e já vai para o render."), ("resumo", trechos, soma, abre, fecha)
+    if vin:
+        abre, fecha = vin
+        if re.search(r"\b(sem|tira\w*|remove\w*)\s+(a\s+)?vinheta", f):
+            abre = fecha = False
+        _guardar(job)
+        job["vinheta"] = {"inicio": abre, "fim": fecha}
+        return ("Vinheta: " + (" e ".join(x for x in ["no começo" if abre else "", "no fim" if fecha else ""] if x) or "nenhuma")
+                + ". Entra no próximo render."), None
+    m = re.search(r"(?:mantem|mantenha|deixa|fica)\w*\s+(?:so|somente|apenas)\s+(.+)", f)
+    if m:
+        pares = re.findall(rf"{T}\s*(?:a|ate|-|ao)\s*{T}", m.group(1))
+        trechos = sorted((tempo(a), tempo(b)) for a, b in pares if tempo(b) > tempo(a))
+        if trechos:
+            _guardar(job)
+            job["cortes"] = [c for c in job["cortes"] if c.get("tipo") != "resumo"] + R.cortes_de([(max(0, a), min(dur, b)) for a, b in trechos], dur)
+            ordenar(job)
+            return f"Fica só: {', '.join(f'{mmss(a)}–{mmss(b)}' for a, b in trechos)} ({mmss(sum(b - a for a, b in trechos))}).", None
+    m = faixa
     if m:
         a, b = tempo(m.group(1)), tempo(m.group(2))
         if b <= a:
@@ -186,5 +227,6 @@ def executar(job, frase):
         return (f"Legenda em {nome}, {onde}, pedida (grátis, padrão Netflix, gravada no vídeo + SRT). Sai do vídeo ORIGINAL; "
                 f"aviso aqui com o link quando ficar pronta. Outras opções: “legenda em {nome.lower()} em cima”, "
                 f"“dubla em {nome.lower()}”, “dubla e legenda em {nome.lower()}”."), ("legendar", para, pos)
-    return ("Não entendi esse comando. Escreva “ajuda” para ver a lista, "
-            "ou ligue a conversa com IA para pedidos livres."), None
+    return ("Não entendi esse comando. Exemplos: “corte de 1:30 com os pontos mais importantes e fecha com a vinheta”, "
+            "“corta de 02:10 a 02:30”, “sem pausas”, “legenda em inglês”. Escreva “ajuda” para a lista toda. "
+            "Para pedidos 100% livres, cadastre uma chave de IA em Configurações: quando eu não entender, passo para a IA sozinho."), None

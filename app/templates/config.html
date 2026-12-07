@@ -9,7 +9,8 @@
 {% block corpo %}
 {% set ativo = 'config' %}{% include "_topo.html" %}
 <form class="pagina" method="post" action="/config" autocomplete="off" enctype="multipart/form-data">
- {% if ok == 'cookies_invalidos' %}<div class="aviso">Esse arquivo não parece ser de cookies do YouTube (cookies.txt).</div>
+ {% if ok == 'vinheta_invalida' %}<div class="aviso">Esse arquivo não é um vídeo que o Rigel consiga ler.</div>
+ {% elif ok == 'cookies_invalidos' %}<div class="aviso">Esse arquivo não parece ser de cookies do YouTube (cookies.txt).</div>
  {% elif ok %}<div class="ok">Configurações salvas.</div>{% endif %}
  <div class="cartao">
   <h2>Conversa com IA</h2>
@@ -46,6 +47,13 @@
    Vale para a instalação toda. Use uma conta sua; o YouTube pode pedir para entrar de novo de tempos em tempos.</p>
   <input type="file" name="yt_cookies" accept=".txt,text/plain" style="font-size:14px;color:var(--mu)">
   {% if cfg.tem_cookies %}<label class="check"><input type="checkbox" name="apagar_cookies"> Apagar os cookies enviados</label>{% endif %}
+ </div>
+ <div class="cartao">
+  <h2>Vinheta do canal {% if cfg.tem_vinheta %}<span class="pilula lima">enviada</span>{% endif %}</h2>
+  <p class="mu" style="margin-top:0">Usada quando você pede “fecha com a vinheta” ou “abre com a vinheta”. Qualquer formato de vídeo; o Rigel ajusta para 1080p25 e o volume do canal.</p>
+  {% if cfg.tem_vinheta %}<video controls preload="metadata" src="/vinheta.mp4" style="width:100%;max-height:220px;border-radius:12px;background:#000"></video>{% endif %}
+  <input type="file" name="vinheta" accept="video/*" style="font-size:14px;color:var(--mu);margin-top:8px">
+  {% if cfg.tem_vinheta %}<label class="check"><input type="checkbox" name="apagar_vinheta"> Apagar a vinheta</label>{% endif %}
  </div>
  <p class="mu" style="font-size:13px;margin:0">As chaves ficam só no servidor e nunca voltam para a tela.</p>
  <div><button class="btn">Salvar</button></div>
