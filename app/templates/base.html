@@ -60,6 +60,45 @@ h1,h2,h3{font-family:var(--display);letter-spacing:-.02em;margin:0}
  <p id="rg-conf-txt" style="margin:0 0 16px"></p>
  <p style="display:flex;gap:8px;justify-content:flex-end;margin:0"><button type="button" class="btn sec" id="rg-conf-nao">Cancelar</button><button type="button" class="btn perigo" id="rg-conf-sim">Apagar</button></p>
 </div></div>
+<div class="modal" id="rg-play" role="dialog" aria-modal="true" aria-labelledby="rg-play-t"><div class="cartao" style="max-width:520px">
+ <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><img src="/static/orion-logo.png" alt="Órion" style="height:22px"><b id="rg-play-t" style="font-family:'Bricolage Grotesque',system-ui;font-size:18px">📺 Enviar ao playout</b></div>
+ <p class="mu" id="rg-play-sub" style="margin:0 0 10px;font-size:14px">Gerando o link…</p>
+ <input type="text" id="rg-play-link" readonly style="width:100%;font-size:13px" aria-label="Link do vídeo para o playout">
+ <p style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 0"><button type="button" class="btn" id="rg-play-cp">Copiar link</button><button type="button" class="btn sec" id="rg-play-sh" hidden>Compartilhar</button></p>
+ <div id="rg-play-lst" style="margin-top:14px"></div>
+ <details style="margin-top:10px"><summary class="mu" style="cursor:pointer;font-size:13px">＋ Cadastrar um playout (abre direto na biblioteca dele)</summary>
+  <form id="rg-play-add" style="display:grid;gap:8px;margin-top:8px">
+   <input type="text" id="rg-play-nome" placeholder="Nome (ex.: Raíces)" autocomplete="off">
+   <input type="url" id="rg-play-url" placeholder="Endereço do Lite (ex.: https://raices.orionplayout.live/lite/)" autocomplete="off" spellcheck="false">
+   <button class="btn sec">Salvar playout</button></form></details>
+ <p class="mu" style="font-size:12px;margin:12px 0 0">No Órion Lite: Biblioteca → <b>▶ YouTube</b> → cole o link → Baixar. O servidor do canal baixa sozinho, sem passar pelo celular. O link vale <span id="rg-play-dias">7</span> dias.</p>
+ <p style="display:flex;justify-content:flex-end;margin:10px 0 0"><button type="button" class="btn sec" id="rg-play-x">Fechar</button></p>
+</div></div>
+<script>
+/* 07/12 (Kennedy): "📺 Enviar ao playout" — link público do vídeo pronto para o Órion Lite baixar direto. Uso: <button data-playout="job|bib" data-id=".." data-arq=".."> */
+{const $p=s=>document.getElementById(s), m=$p('rg-play'), K='rigel-playouts', esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let link='';
+const lista=()=>{try{return JSON.parse(localStorage.getItem(K)||'[]')}catch(e){return []}};
+const pinta=()=>{const L=lista(); $p('rg-play-lst').innerHTML=L.length&&link?'<label class="rot" style="margin-top:0">Mandar direto para a biblioteca de:</label><div style="display:flex;gap:8px;flex-wrap:wrap">'+L.map((p,i)=>'<span style="display:inline-flex;gap:4px"><button type="button" class="btn" data-ir="'+i+'">📥 '+esc(p.nome)+'</button><button type="button" class="btn sec" data-tira="'+i+'" title="Tirar este playout" aria-label="Tirar '+esc(p.nome)+'" style="padding:6px 10px">×</button></span>').join('')+'</div>':'';};
+window.rigelPlayout=async(tipo,id,arq)=>{link=''; $p('rg-play-link').value=''; $p('rg-play-sub').textContent='Gerando o link…'; pinta(); m.classList.add('on');
+ try{const r=await fetch('/api/playout-link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tipo,id,arquivo:arq})}); if(r.status===401){location.href='/entrar';return;}
+  const j=await r.json(); if(!r.ok) throw new Error(j.erro||'erro');
+  link=location.origin+j.caminho; $p('rg-play-link').value=link; $p('rg-play-dias').textContent=j.dias;
+  $p('rg-play-sub').innerHTML='<b>'+esc(j.titulo)+'</b> · '+j.mb+' MB. Cole este link no Órion Lite (▶ YouTube) ou toque no canal abaixo.'; pinta(); $p('rg-play-cp').focus();
+ }catch(e){$p('rg-play-sub').textContent='Não consegui gerar o link: '+e.message;}};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-playout]'); if(b){e.preventDefault(); rigelPlayout(b.dataset.playout,b.dataset.id,b.dataset.arq);}});
+$p('rg-play-sh').hidden=!navigator.share;
+$p('rg-play-sh').onclick=()=>{if(link) navigator.share({title:'Vídeo para o playout',url:link}).catch(()=>{});};
+$p('rg-play-cp').onclick=async()=>{if(!link)return; try{await navigator.clipboard.writeText(link)}catch(e){$p('rg-play-link').select(); document.execCommand('copy');} $p('rg-play-cp').textContent='✓ Copiado'; setTimeout(()=>$p('rg-play-cp').textContent='Copiar link',2000);};
+$p('rg-play-lst').addEventListener('click',e=>{const L=lista(), i=e.target.closest('[data-ir]'), t=e.target.closest('[data-tira]');
+ if(i&&link){const u=L[+i.dataset.ir].url; window.open(u+'#importar='+encodeURIComponent(link),'_blank','noopener');}
+ if(t){L.splice(+t.dataset.tira,1); localStorage.setItem(K,JSON.stringify(L)); pinta();}});
+$p('rg-play-add').onsubmit=e=>{e.preventDefault(); let u=$p('rg-play-url').value.trim(), n=$p('rg-play-nome').value.trim();
+ if(!/^https:\/\/[^\s\/]+/.test(u)){$p('rg-play-url').focus();return;} if(!/\/lite\/?$/.test(u.split('#')[0])) u=u.replace(/[#?].*$/,'').replace(/\/+$/,'')+'/lite/';
+ const L=lista(); L.push({nome:n||new URL(u).hostname.split('.')[0],url:u.replace(/\/?$/,'/')}); localStorage.setItem(K,JSON.stringify(L)); $p('rg-play-url').value=''; $p('rg-play-nome').value=''; pinta();};
+const fecha=()=>m.classList.remove('on'); $p('rg-play-x').onclick=fecha; m.addEventListener('click',e=>{if(e.target===m)fecha()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&m.classList.contains('on'))fecha()});}
+</script>
 <script>
 /* 01/12 (Kennedy): NENHUM popup do navegador — confirmação na janela do Rigel (identidade Órion). Uso: <form data-confirma="Pergunta?"> */
 {const m=document.getElementById('rg-conf');let alvo=null;

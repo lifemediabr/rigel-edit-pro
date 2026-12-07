@@ -7,7 +7,7 @@ const NOMES = {fila:"Na fila", baixando:"Baixando", analisando:"Analisando", rev
 const CORES = {pronto:"lima", revisao:"amar", erro:"verm"};
 const CAT = {chamada:"Chamada", tela_final:"Tela final", manual:"Manual"};
 const LOOKS = [["docu","Docu-reality","linear-gradient(90deg,#2a1a10,#c08a52,#f0d6a8)"],["neutro","Neutro","linear-gradient(90deg,#1b1d22,#8a8d93,#e9eaec)"],["original","Original","linear-gradient(90deg,#0b2a4a,#3d7bff,#ffd23f)"]];
-let J = null, sel = null, fonte = "previa", modo = "rapido", poll = null, srcAtual = "";
+let etapaAntes = null, J = null, sel = null, fonte = "previa", modo = "rapido", poll = null, srcAtual = "";
 const v = $("#v");
 
 async function api(url, corpo) {
@@ -47,6 +47,9 @@ function desenhar() {
     $("#durs").textContent = `Original ${mmss(dur)} · editado ≈ ${mmss(dur - corte)}`;
   }
   fonteVideo(); timeline(); listaCortes(); ajustes(); exportar(); chat();
+  /* 07/12 (Kennedy): terminou o render agora → abre Exportar e já oferece mandar para a biblioteca do playout */
+  if (e === "pronto" && J.saida && etapaAntes && etapaAntes !== "pronto" && OCUPADO.includes(etapaAntes)) { abrir("exportar"); if (window.rigelPlayout) rigelPlayout("job", ID, J.saida); }
+  etapaAntes = e;
   clearTimeout(poll);
   if (OCUPADO.includes(e) || J.clipes === "gerando" || J.clipes === "fila") poll = setTimeout(atualizar, 2500);
 }
@@ -160,7 +163,8 @@ function exportar() {
     : (cl === "gerando" || cl === "fila") ? `<span class="pilula azul">${J.progresso_clipes || 0}%</span>` : `<button class="btn sec" id="bt-clipes">Gerar</button>`;
   el.innerHTML =
     `<div class="titulo-sec">Vídeo pronto</div>` +
-    linha("var(--lima);color:#141a05", "MP4", "Vídeo final", `<span class="mu">${mmss(J.duracao_final)} · ${J.destino === "youtube" ? "YouTube" : "Playout Órion"}</span>`, `<a class="btn" href="${arq(J.saida)}" download>Baixar</a>`) +
+    linha("var(--lima);color:#141a05", "📺", "Biblioteca do playout", `<span class="mu">Link para o Órion Lite baixar direto (sem baixar no celular)</span>`, `<button class="btn" data-playout="job" data-id="${ID}" data-arq="${esc(J.saida)}">Enviar</button>`) +
+    linha("var(--c3)", "MP4", "Vídeo final", `<span class="mu">${mmss(J.duracao_final)} · ${J.destino === "youtube" ? "YouTube" : "Playout Órion"}</span>`, `<a class="btn" href="${arq(J.saida)}" download>Baixar</a>`) +
     linha("var(--c3)", "SRT", "Legenda do vídeo editado", `<span class="mu">Já no tempo dos cortes</span>`, `<a class="btn sec" href="${arq("rigel_legenda.srt")}" download>Baixar</a>`) +
     `<div class="titulo-sec" style="margin-top:16px">Continuar em outro editor</div>` +
     linha("var(--azul)", "XML", "Filmora · DaVinci · Premiere", `<span class="mu">Timeline com os cortes. Ao abrir, aponte para o vídeo original.</span>`, `<a class="btn sec" href="${arq("rigel_filmora_davinci_premiere.xml")}" download>XML</a>`) +

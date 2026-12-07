@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request, Form, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from itsdangerous import URLSafeSerializer, BadSignature
+from itsdangerous import URLSafeSerializer, URLSafeTimedSerializer, BadSignature
 
 import pipeline as P
 import comandos as C
@@ -22,6 +22,8 @@ for d in (JOBS, BIB, USR):
 SEGREDO = os.environ.get("RIGEL_SEGREDO") or secrets.token_hex(32)
 MODELO = os.environ.get("WHISPER_MODELO", "small")
 assinador = URLSafeSerializer(SEGREDO, salt="rigel")
+envio_ass = URLSafeTimedSerializer(SEGREDO, salt="playout")  # 07/12: links "Enviar ao playout" (sem login, vencem)
+ENVIO_DIAS = 7
 
 
 def _usuarios():
@@ -423,7 +425,7 @@ def usuario(req: Request):
 
 @app.middleware("http")
 async def protege(req: Request, call_next):
-    livre = req.url.path.startswith("/static") or req.url.path in ("/entrar", "/saude")
+    livre = req.url.path.startswith(("/static", "/playout/")) or req.url.path in ("/entrar", "/saude")
     if not livre and not usuario(req):
         if req.url.path.startswith("/api/"):
             return JSONResponse({"erro": "sessão expirada"}, 401)
@@ -700,6 +702,50 @@ def _servir(pasta: Path, nome: str):
         return JSONResponse({"erro": "não encontrado"}, 404)
     baixa = alvo.suffix in (".edl", ".srt", ".xml", ".zip") or alvo.name.startswith("rigel_final")
     return FileResponse(alvo, filename=alvo.name if baixa else None)
+
+
+# ---------------------------------------------------------------- enviar ao playout (07/12, Kennedy)
+# O vídeo pronto ganha um link público que vence em ENVIO_DIAS. O Órion Lite baixa direto por ele para a biblioteca
+# (campo "▶ YouTube" / link, ou aberto pelo próprio Rigel com #importar=), sem passar pelo celular.
+VIDEO_EXT = (".mp4", ".mov", ".mkv")
+
+
+@app.post("/api/playout-link")
+async def playout_link(req: Request):
+    import urllib.parse
+    d = await req.json()
+    tipo, oid, nome = d.get("tipo"), re.sub(r"[^A-Za-z0-9_-]", "", str(d.get("id") or ""))[:64], str(d.get("arquivo") or "")
+    raiz = {"job": JOBS, "bib": BIB}.get(tipo)
+    if not raiz or not oid:
+        return JSONResponse({"erro": "pedido inválido"}, 400)
+    pasta = (raiz / oid).resolve()
+    alvo = (pasta / nome).resolve()
+    if pasta not in alvo.parents or not alvo.is_file() or alvo.suffix.lower() not in VIDEO_EXT:
+        return JSONResponse({"erro": "vídeo não encontrado"}, 404)
+    meta = _ler(pasta / ("job.json" if tipo == "job" else "item.json")) or {}
+    titulo = (meta.get("titulo") or "").strip()
+    if tipo == "bib":
+        vs = meta.get("versoes") or []
+        i = next((i for i, v in enumerate(vs) if Path(v.get("arquivo") or "").name == alvo.name), 0)
+        if i > 0 and vs[i].get("nome"):  # versão nova (legendado, dublado): o nome vai junto, ex. "Título · Legendado Português"
+            titulo = f"{titulo} · {vs[i]['nome']}"
+    titulo = re.sub(r"[\x00-\x1f/\\?#]+", " ", titulo).strip()[:90] or alvo.stem
+    tok = envio_ass.dumps(str(alvo.relative_to(DADOS.resolve())))
+    return {"caminho": f"/playout/{tok}/{urllib.parse.quote(titulo, safe='')}{alvo.suffix.lower()}", "dias": ENVIO_DIAS,
+            "titulo": titulo, "mb": round(alvo.stat().st_size / 1e6)}
+
+
+@app.get("/playout/{tok}/{nome}")
+def playout_arquivo(tok: str, nome: str):
+    try:
+        rel = envio_ass.loads(tok, max_age=ENVIO_DIAS * 86400)
+    except BadSignature:  # inclui o link vencido
+        return JSONResponse({"erro": "link vencido ou inválido; gere outro no Rigel"}, 404)
+    raiz = DADOS.resolve()
+    alvo = (raiz / str(rel)).resolve()
+    if raiz not in alvo.parents or not alvo.is_file():
+        return JSONResponse({"erro": "o vídeo foi apagado do Rigel"}, 404)
+    return FileResponse(alvo, media_type="video/mp4" if alvo.suffix == ".mp4" else None)
 
 
 # ---------------------------------------------------------------- editor (API)

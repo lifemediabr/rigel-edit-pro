@@ -27,7 +27,8 @@
  <p class="mu">{{ job.midia.duracao|mmss }} → {{ job.duracao_final|mmss }} · cor {{ job.look }} · saída {{ job.destino }}</p>
  <video controls preload="metadata" src="/job/{{ job.id }}/arquivo/{{ job.saida }}"></video>
  <p style="display:flex;gap:10px;flex-wrap:wrap">
-  <a class="btn" href="/job/{{ job.id }}/arquivo/{{ job.saida }}" download>Baixar MP4</a>
+  <button type="button" class="btn" data-playout="job" data-id="{{ job.id }}" data-arq="{{ job.saida }}">📺 Enviar ao playout</button>
+  <a class="btn sec" href="/job/{{ job.id }}/arquivo/{{ job.saida }}" download>Baixar MP4</a>
   <a class="btn sec" href="/job/{{ job.id }}/arquivo/rigel_davinci.edl" download>Projeto DaVinci (EDL)</a>
  </p>
  <p class="mu" style="font-size:13px">No DaVinci: importe o vídeo original, depois File → Import → Timeline → este EDL. Os cortes aparecem na timeline para ajustar à mão.</p>
