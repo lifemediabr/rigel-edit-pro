@@ -425,7 +425,9 @@ def usuario(req: Request):
 
 @app.middleware("http")
 async def protege(req: Request, call_next):
-    livre = req.url.path.startswith(("/static", "/playout/")) or req.url.path in ("/entrar", "/saude")
+    # 07/12 (Kennedy: "colou o link, baixa"): os VÍDEOS prontos abrem sem login, para o playout baixar pelo link copiado
+    livre = (req.url.path.startswith(("/static", "/playout/")) or req.url.path in ("/entrar", "/saude")
+             or bool(re.match(r"^/(biblioteca|job)/[\w-]+/arquivo/[^/]+\.(mp4|mov|mkv)$", req.url.path, re.I)))
     if not livre and not usuario(req):
         if req.url.path.startswith("/api/"):
             return JSONResponse({"erro": "sessão expirada"}, 401)
@@ -701,6 +703,10 @@ def _servir(pasta: Path, nome: str):
     if pasta not in alvo.parents or not alvo.is_file():
         return JSONResponse({"erro": "não encontrado"}, 404)
     baixa = alvo.suffix in (".edl", ".srt", ".xml", ".zip") or alvo.name.startswith("rigel_final")
+    if alvo.suffix.lower() in VIDEO_EXT and not baixa:  # o título do trabalho vai junto (o Órion Lite usa como nome na biblioteca)
+        import urllib.parse
+        tit = _titulo_video(pasta, alvo)
+        return FileResponse(alvo, headers={"Content-Disposition": "inline; filename*=UTF-8''" + urllib.parse.quote(tit + alvo.suffix.lower(), safe="")})
     return FileResponse(alvo, filename=alvo.name if baixa else None)
 
 
@@ -708,6 +714,16 @@ def _servir(pasta: Path, nome: str):
 # O vídeo pronto ganha um link público que vence em ENVIO_DIAS. O Órion Lite baixa direto por ele para a biblioteca
 # (campo "▶ YouTube" / link, ou aberto pelo próprio Rigel com #importar=), sem passar pelo celular.
 VIDEO_EXT = (".mp4", ".mov", ".mkv")
+
+
+def _titulo_video(pasta: Path, alvo: Path):
+    meta = _ler(pasta / "job.json") or _ler(pasta / "item.json") or {}
+    titulo = (meta.get("titulo") or "").strip()
+    vs = meta.get("versoes") or []
+    i = next((i for i, v in enumerate(vs) if Path(v.get("arquivo") or "").name == alvo.name), 0)
+    if i > 0 and vs[i].get("nome"):  # versão nova (legendado, dublado): o nome vai junto, ex. "Título · Legendado Português"
+        titulo = f"{titulo} · {vs[i]['nome']}"
+    return re.sub(r"[\x00-\x1f/\\?#]+", " ", titulo).strip()[:90] or alvo.stem
 
 
 @app.post("/api/playout-link")
@@ -722,14 +738,7 @@ async def playout_link(req: Request):
     alvo = (pasta / nome).resolve()
     if pasta not in alvo.parents or not alvo.is_file() or alvo.suffix.lower() not in VIDEO_EXT:
         return JSONResponse({"erro": "vídeo não encontrado"}, 404)
-    meta = _ler(pasta / ("job.json" if tipo == "job" else "item.json")) or {}
-    titulo = (meta.get("titulo") or "").strip()
-    if tipo == "bib":
-        vs = meta.get("versoes") or []
-        i = next((i for i, v in enumerate(vs) if Path(v.get("arquivo") or "").name == alvo.name), 0)
-        if i > 0 and vs[i].get("nome"):  # versão nova (legendado, dublado): o nome vai junto, ex. "Título · Legendado Português"
-            titulo = f"{titulo} · {vs[i]['nome']}"
-    titulo = re.sub(r"[\x00-\x1f/\\?#]+", " ", titulo).strip()[:90] or alvo.stem
+    titulo = _titulo_video(pasta, alvo)
     tok = envio_ass.dumps(str(alvo.relative_to(DADOS.resolve())))
     return {"caminho": f"/playout/{tok}/{urllib.parse.quote(titulo, safe='')}{alvo.suffix.lower()}", "dias": ENVIO_DIAS,
             "titulo": titulo, "mb": round(alvo.stat().st_size / 1e6)}
