@@ -74,6 +74,15 @@ def lista(job):
     return "\n".join(linhas)
 
 
+def _abertura(job, f):
+    """Vinheta = abertura do próprio vídeo, a não ser que peçam a do canal (arquivo em Configurações)."""
+    if re.search(r"vinheta\s+do\s+canal", f):
+        return None
+    from pipeline import abertura
+    t = abertura(job["arquivo"], job.get("palavras") or [], job["midia"]["duracao"])
+    return list(t) if t else None
+
+
 def executar(job, frase):
     """Retorna (resposta, acao). acao = 'renderizar' quando pedirem o render."""
     f = sem_acento(frase).strip().rstrip(".!")
@@ -105,20 +114,35 @@ def executar(job, frase):
         if not job.get("palavras"):
             return "Ainda estou transcrevendo o vídeo; preciso do texto para achar os pontos importantes. Peça de novo quando a análise terminar.", None
         evitar = [(c["t0"], c["t1"]) for c in job.get("cortes", []) if c.get("tipo") in ("chamada", "tela_final") and c.get("ativo")]
+        vt = _abertura(job, f) if vin else None
+        if vt:
+            evitar.append(tuple(vt))  # a abertura vai inteira na vinheta: não repete no meio do corte
         trechos = R.escolher(job["palavras"], alvo, evitar, job.get("titulo") or "", dur)
         if not trechos:
             return "Não achei falas suficientes para montar o resumo.", None
         soma = sum(b - a for a, b in trechos)
         abre, fecha = vin or (False, False)
-        return (f"Montando o corte de {mmss(soma)} com {len(trechos)} trechos mais importantes"
-                + (", abrindo com a vinheta" if abre else "") + (", fechando com a vinheta" if fecha else "")
-                + ". Vira um projeto novo (este fica como está) e já vai para o render."), ("resumo", trechos, soma, abre, fecha)
+        qual = f" de abertura do vídeo ({mmss(vt[0])}–{mmss(vt[1])})" if vt else ""
+        msg = (f"Montando o corte de {mmss(soma)} com {len(trechos)} trechos mais importantes"
+               + (f", abrindo com a vinheta{qual}" if abre else "") + (f", fechando com a vinheta{qual}" if fecha else "")
+               + ". Vira um projeto novo (este fica como está) e já vai para o render."
+               + ("" if vt or not vin else " ⚠ Não achei a abertura do vídeo; diga “a vinheta é de 00:00 a 00:12”."))
+        return msg, ("resumo", trechos, soma, abre, fecha, list(vt) if vt else None)
+    mv = re.search(rf"vinheta\s+(?:e|fica|vai|esta)?\s*(?:de|do|da|entre)?\s*{T}\s*(?:a|ate|-|ao|e)\s*{T}", f)
+    if mv and tempo(mv.group(2)) > tempo(mv.group(1)):  # "a vinheta é de 00:00 a 00:12"
+        _guardar(job)
+        v = job.get("vinheta") or {"inicio": False, "fim": True}
+        if not (v.get("inicio") or v.get("fim")):
+            v["fim"] = True
+        v["trecho"] = [tempo(mv.group(1)), min(dur, tempo(mv.group(2)))]
+        job["vinheta"] = v
+        return f"Vinheta: {mmss(v['trecho'][0])}–{mmss(v['trecho'][1])} do vídeo, {'no começo' if v.get('inicio') else ''}{' e ' if v.get('inicio') and v.get('fim') else ''}{'no fim' if v.get('fim') else ''}. Toque em Renderizar.", None
     if vin:
         abre, fecha = vin
         if re.search(r"\b(sem|tira\w*|remove\w*)\s+(a\s+)?vinheta", f):
             abre = fecha = False
         _guardar(job)
-        job["vinheta"] = {"inicio": abre, "fim": fecha}
+        job["vinheta"] = {"inicio": abre, "fim": fecha, "trecho": _abertura(job, f) if (abre or fecha) else None}
         return ("Vinheta: " + (" e ".join(x for x in ["no começo" if abre else "", "no fim" if fecha else ""] if x) or "nenhuma")
                 + ". Entra no próximo render."), None
     m = re.search(r"(?:mantem|mantenha|deixa|fica)\w*\s+(?:so|somente|apenas)\s+(.+)", f)

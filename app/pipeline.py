@@ -471,19 +471,37 @@ def duracao(arq):
     return float(r.stdout.strip() or 0)
 
 
-def _vinheta(vin: Path, tmp: Path, lufs):
+def abertura(arq, palavras, duracao):
+    """07/12: acha a vinheta de abertura do PRÓPRIO vídeo. 1º: do começo até a primeira fala (se der 2 a 45 s);
+    2º: primeira troca de cena forte entre 3 e 30 s. Devolve (t0, t1) ou None."""
+    fala = next((p["t0"] for p in palavras if p["t0"] > 0.3), None)
+    if fala and 2.0 <= fala <= 45:
+        return (0.0, snap(max(1.5, fala - 0.15)))
+    try:
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-t", "40", "-i", str(arq), "-an",
+                            "-vf", "scale=320:-2,select='gt(scene,0.4)',showinfo", "-f", "null", "-"], capture_output=True, text=True, timeout=120)
+        cenas = [float(x) for x in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+    except Exception:
+        cenas = []
+    c = next((t for t in cenas if 3 <= t <= 30), None)
+    return (0.0, snap(c)) if c else None
+
+
+def _vinheta(vin: Path, tmp: Path, lufs, trecho=None):
     """07/12: vinheta do canal no padrão do render (1080p25, estéreo 48 kHz, mesmo loudness). Devolve (vídeo, áudio wav, duração)."""
     r = run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(vin)])
     d = json.loads(r.stdout)
-    n = max(1, int(round(float(d["format"]["duration"]) * FPS)))
+    total = (trecho[1] - trecho[0]) if trecho else float(d["format"]["duration"])
+    n = max(1, int(round(total * FPS)))
     dur = n / FPS
     tem_audio = any(s["codec_type"] == "audio" for s in d["streams"])
+    ss = ["-ss", f"{trecho[0]:.3f}"] if trecho else []  # trecho do próprio vídeo (vinheta de abertura dele)
     v = tmp / "vinheta.mp4"
-    run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(vin), "-frames:v", str(n), "-an",
+    run(["ffmpeg", "-nostdin", "-y", "-v", "error", *ss, "-i", str(vin), "-frames:v", str(n), "-an",
          "-vf", "fps=25,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p",
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "50", "-r", str(FPS), str(v)])
     a = tmp / "vinheta.wav"
-    fonte = (["-i", str(vin)], "[0:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=%d:TP=-1," % lufs) if tem_audio else \
+    fonte = ([*ss, "-i", str(vin)], "[0:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=%d:TP=-1," % lufs) if tem_audio else \
         (["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"], "[0:a]")
     run(["ffmpeg", "-nostdin", "-y", "-v", "error", *fonte[0], "-filter_complex", f"{fonte[1]}apad,atrim=0:{dur:.4f}[a]",
          "-map", "[a]", "-ar", str(SR), "-ac", "2", str(a)])
@@ -491,7 +509,7 @@ def _vinheta(vin: Path, tmp: Path, lufs):
 
 
 def renderizar(arq, pasta: Path, cortes, duracao, look="docu", destino="playout", progresso=None, realce=False, vinheta=None,
-               vin_inicio=False, vin_fim=False):
+               vin_inicio=False, vin_fim=False, vin_trecho=None):
     """Render por trechos (01/12): cada trecho mantido é lido direto do ponto certo (os cortados nem são decodificados),
     vários trechos em paralelo, e o áudio numa passada só (sincronia e loudness do vídeo inteiro). Junta sem recodificar."""
     import concurrent.futures as cf, threading
@@ -556,7 +574,7 @@ def renderizar(arq, pasta: Path, cortes, duracao, look="docu", destino="playout"
         raise RuntimeError("Render falhou: " + erro[0])
     lista = [f"p{k:05d}.mp4" for k, *_ in trab]
     if vinheta and (vin_inicio or vin_fim):  # 07/12: vinheta do canal no começo e/ou no fim
-        vv, va, vd = _vinheta(Path(vinheta), tmp, lufs)
+        vv, va, vd = _vinheta(Path(vinheta), tmp, lufs, vin_trecho)
         lista = ([vv.name] if vin_inicio else []) + lista + ([vv.name] if vin_fim else [])
         ent = ([va] if vin_inicio else []) + [audio] + ([va] if vin_fim else [])
         junto = tmp / "audio_vinheta.m4a"

@@ -303,18 +303,23 @@ def tarefa_render(job):
             ult[0] = time.time(); mexer_job(jid, progresso=round(p))
     cortes = job.get("cortes", []) + (job.get("silencios", []) if job.get("usar_silencios", True) else [])
     vin = job.get("vinheta") or {}
-    sem_vin = bool((vin.get("inicio") or vin.get("fim")) and not VINHETA.exists())
+    trecho = vin.get("trecho")  # vinheta de abertura do próprio vídeo (padrão)
+    if (vin.get("inicio") or vin.get("fim")) and not trecho and not VINHETA.exists():
+        trecho = P.abertura(Path(job["arquivo"]), (_ler(pasta / "transcricao.json") or {}).get("palavras", []), job["midia"]["duracao"])
+    sem_vin = bool((vin.get("inicio") or vin.get("fim")) and not trecho and not VINHETA.exists())
     if sem_vin:  # 07/12: não trava o render por falta da vinheta; faz sem e avisa
         vin = {}
+    fonte_vin = Path(job["arquivo"]) if trecho else (VINHETA if VINHETA.exists() else None)
     saida, segs, dur = P.renderizar(Path(job["arquivo"]), pasta, cortes, job["midia"]["duracao"],
                                     job.get("look", "docu"), job.get("destino", "playout"), prog, realce=bool(job.get("realce")),
-                                    vinheta=VINHETA if VINHETA.exists() else None, vin_inicio=bool(vin.get("inicio")), vin_fim=bool(vin.get("fim")))
+                                    vinheta=fonte_vin, vin_inicio=bool(vin.get("inicio")), vin_fim=bool(vin.get("fim")),
+                                    vin_trecho=tuple(trecho) if trecho else None)
     arq = Path(job["arquivo"])
     P.gerar_edl(segs, arq.name, job["midia"]["fps"], pasta / "rigel_davinci.edl")
     P.gerar_xml_fcp7(segs, arq, job["midia"], pasta / "rigel_filmora_davinci_premiere.xml", job.get("titulo") or "Rigel")
     tr = _ler(pasta / "transcricao.json") or {}
     if tr.get("palavras"):
-        ini = P.duracao(VINHETA) if vin.get("inicio") and VINHETA.exists() else 0.0
+        ini = 0.0 if not vin.get("inicio") else (trecho[1] - trecho[0]) if trecho else P.duracao(VINHETA) if VINHETA.exists() else 0.0
         P.srt_editado(tr["palavras"], segs, pasta / "rigel_legenda.srt", round(ini * P.FPS) / P.FPS)
     (pasta / "rigel_clipes_capcut.zip").unlink(missing_ok=True)
     with TRAVA:
@@ -324,7 +329,7 @@ def tarefa_render(job):
         j.setdefault("chat", []).append({"de": "rigel", "modo": "rapido", "texto":
             f"Pronto: {P.mmss(j['midia']['duracao'])} → {P.mmss(dur)}. Veja em Final ou na aba Exportar "
             "(MP4, XML para Filmora/DaVinci/Premiere, clipes para CapCut, legenda)."
-            + ("\n⚠ Saiu SEM a vinheta: nenhuma vinheta foi enviada ainda. Envie em Configurações (menu do topo) e toque em Renderizar."
+            + ("\n⚠ Saiu SEM a vinheta: não achei a abertura do vídeo. Diga onde ela está, ex.: “a vinheta é de 00:00 a 00:12”, e toque em Renderizar."
                if sem_vin else "")})
         gravar_job(j)
 
@@ -387,7 +392,7 @@ threading.Thread(target=trabalhador, args=(fila_lenta,), daemon=True).start()
 retomar()
 
 
-def criar_resumo(job, trechos, soma, abre, fecha):
+def criar_resumo(job, trechos, soma, abre, fecha, vin_trecho=None):
     """07/12: projeto novo com só os trechos escolhidos (o projeto de origem não muda). Reaproveita transcrição e linha do tempo."""
     jid = novo_id()
     pasta, origem = JOBS / jid, JOBS / job["id"]
@@ -399,7 +404,7 @@ def criar_resumo(job, trechos, soma, abre, fecha):
     nj = {k: job.get(k) for k in ("item", "arquivo", "midia", "look", "destino", "realce", "canal", "idioma", "idioma_detectado", "previa", "tira")}
     nj.update(id=jid, criado=time.time(), titulo=f"{job.get('titulo') or 'Vídeo'} · Corte {P.mmss(soma)[:5]}", etapa="fila", progresso=0,
               usar_silencios=False, silencios=job.get("silencios") or [], cortes=C.R.cortes_de(trechos, dur),
-              vinheta={"inicio": bool(abre), "fim": bool(fecha)}, chat=[{"de": "rigel", "modo": "rapido", "texto":
+              vinheta={"inicio": bool(abre), "fim": bool(fecha), "trecho": vin_trecho}, chat=[{"de": "rigel", "modo": "rapido", "texto":
               f"Corte com os pontos mais importantes de “{job.get('titulo')}”: {len(trechos)} trechos, {P.mmss(soma)}. "
               "Renderizando. Para ajustar: “mantém só 00:10-00:25, …”, “desfaz”, ou ligue/desligue os trechos na lista."}])
     gravar_job(nj)
@@ -889,8 +894,6 @@ async def api_mensagem(jid: str, req: Request):
         if isinstance(acao, tuple) and acao[0] == "resumo":  # 07/12: corte com os pontos importantes → projeto novo e render
             nj = criar_resumo(novo, *acao[1:])
             novo["chat"][-1]["texto"] += f"\nAcompanhe aqui: /editor/{nj['id']}"
-            if (acao[3] or acao[4]) and not VINHETA.exists():
-                novo["chat"][-1]["texto"] += "\n⚠ Ainda não há vinheta enviada: mande o arquivo em Configurações (menu do topo) e renderize de novo o projeto novo."
             acao = None
         if isinstance(acao, tuple) and novo.get("item"):  # 01/12: legenda/dublagem pedida no chat do editor
             if acao[0] == "legendar":
