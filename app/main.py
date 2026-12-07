@@ -303,8 +303,9 @@ def tarefa_render(job):
             ult[0] = time.time(); mexer_job(jid, progresso=round(p))
     cortes = job.get("cortes", []) + (job.get("silencios", []) if job.get("usar_silencios", True) else [])
     vin = job.get("vinheta") or {}
-    if (vin.get("inicio") or vin.get("fim")) and not VINHETA.exists():
-        raise RuntimeError("Pediram vinheta, mas nenhuma foi enviada. Envie a vinheta do canal em Configurações e renderize de novo.")
+    sem_vin = bool((vin.get("inicio") or vin.get("fim")) and not VINHETA.exists())
+    if sem_vin:  # 07/12: não trava o render por falta da vinheta; faz sem e avisa
+        vin = {}
     saida, segs, dur = P.renderizar(Path(job["arquivo"]), pasta, cortes, job["midia"]["duracao"],
                                     job.get("look", "docu"), job.get("destino", "playout"), prog, realce=bool(job.get("realce")),
                                     vinheta=VINHETA if VINHETA.exists() else None, vin_inicio=bool(vin.get("inicio")), vin_fim=bool(vin.get("fim")))
@@ -322,7 +323,9 @@ def tarefa_render(job):
                  segmentos=segs, clipes=None)
         j.setdefault("chat", []).append({"de": "rigel", "modo": "rapido", "texto":
             f"Pronto: {P.mmss(j['midia']['duracao'])} → {P.mmss(dur)}. Veja em Final ou na aba Exportar "
-            "(MP4, XML para Filmora/DaVinci/Premiere, clipes para CapCut, legenda)."})
+            "(MP4, XML para Filmora/DaVinci/Premiere, clipes para CapCut, legenda)."
+            + ("\n⚠ Saiu SEM a vinheta: nenhuma vinheta foi enviada ainda. Envie em Configurações (menu do topo) e toque em Renderizar."
+               if sem_vin else "")})
         gravar_job(j)
 
 
@@ -356,7 +359,13 @@ def _executar(tipo, ident, extra):
             elif tipo == "clipes":
                 mexer_job(ident, clipes="erro", erro_clipes=str(e)[:600])
             else:
-                mexer_job(ident, etapa="erro", erro=str(e)[:1200])
+                with TRAVA:  # 07/12: o motivo do erro aparece no chat do editor (antes só "Erro" no topo)
+                    j = ler_job(ident) or {}
+                    if j:
+                        j.update(etapa="erro", erro=str(e)[:1200])
+                        j.setdefault("chat", []).append({"de": "rigel", "modo": "rapido", "texto":
+                            f"⚠ {'O render' if tipo == 'renderizar' else 'A análise'} falhou: {str(e)[:500]}\nToque em Renderizar para tentar de novo."})
+                        gravar_job(j)
 
 
 def retomar():

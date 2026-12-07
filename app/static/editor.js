@@ -38,6 +38,7 @@ function desenhar() {
   const sobre = $("#sobre");
   if (!J.midia) { sobre.hidden = false; sobre.innerHTML = `<div><b>${NOMES[e] || e}…</b><br>${e === "erro" ? esc(J.erro) : "Abrindo o vídeo… em segundos ele aparece aqui."}</div>`; }
   else sobre.hidden = true;
+  $("#etapa").title = e === "erro" ? (J.erro || "") : "";
   /* 01/12: análise não trava mais o editor — aviso discreto com a porcentagem real */
   const fa = $("#fase-analise");
   if (fa) { fa.hidden = e !== "analisando"; fa.innerHTML = e === "analisando" ? `<b>${esc(J.fase || "Analisando")} · ${Math.round(J.progresso || 0)}%</b> — você já pode assistir, ouvir e cortar. Os cortes automáticos (chamadas) aparecem quando terminar.` : ""; }
