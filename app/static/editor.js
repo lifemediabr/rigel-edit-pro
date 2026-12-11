@@ -142,12 +142,18 @@ $("#tlin").onmousedown = e => { if (!J.midia || e.button !== 0) return; arrasto 
 document.addEventListener("mousemove", e => {
   if (!arrasto) return;
   if (Math.abs(e.clientX - arrasto.x) > 5) arrasto.mov = true;
-  if (arrasto.mov) { const t = tempoX(e.clientX); MK.a = Math.min(arrasto.t, t); MK.b = Math.max(arrasto.t, t); if (fonte === "final") { fonte = "original"; fonteVideo(); } marcaDesenha(); v.currentTime = t; }
+  if (arrasto.mov) { const t = tempoX(e.clientX); MK.a = Math.min(arrasto.t, t); MK.b = Math.max(arrasto.t, t); if (fonte === "final") { fonte = "original"; fonteVideo(); } marcaDesenha(); irPara(t); }
 });
 document.addEventListener("mouseup", () => { setTimeout(() => arrasto = null, 0); });
+function irPara(t) {   /* a cabeca e o relogio andam na hora, mesmo antes do video carregar */
+  v.currentTime = t;
+  $("#tc").textContent = mmss(t);
+  if (J && J.midia) $("#cab").style.left = (t / J.midia.duracao * 100) + "%";
+}
 $("#tlin").onclick = e => {
-  if (!J.midia || fonte === "final" || (arrasto && arrasto.mov)) return;
-  v.currentTime = tempoX(e.clientX);
+  if (!J.midia || (arrasto && arrasto.mov)) return;
+  if (fonte === "final") { fonte = "previa"; fonteVideo(); }
+  irPara(tempoX(e.clientX));
 };
 $("#zoom").oninput = () => timeline();
 const ro = new ResizeObserver(() => J && timeline()); ro.observe($("#tl"));
