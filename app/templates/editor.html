@@ -29,6 +29,9 @@ body{display:flex;flex-direction:column;overflow:hidden}
 .play{width:44px;height:44px;border-radius:50%;border:0;background:var(--lima);color:#141a05;font-size:16px;cursor:pointer;flex:none}
 .tc{font:15px var(--mono)}
 .transp .mu{font-size:13px}
+.btn.sm{padding:6px 12px;min-height:32px;font-size:12px}.btn.gh{background:var(--c2);color:var(--claro);border:1px solid var(--ln)}.btn:disabled{opacity:.45;cursor:default}
+.marcas{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}#mk-info{font-size:12px}
+.selmarca{position:absolute;top:0;bottom:0;background:rgba(61,123,255,.28);border-left:2px solid #3d7bff;border-right:2px solid #3d7bff;pointer-events:none;z-index:3}
 .zoom{display:flex;align-items:center;gap:6px;color:var(--mu);font-size:12px;margin-left:auto}
 .zoom input{accent-color:var(--lima);width:110px}
 .tl{flex:none;background:var(--fundo2);border-top:1px solid var(--ln);overflow-x:auto;overflow-y:hidden;padding:0 0 6px}
@@ -142,6 +145,10 @@ body{display:flex;flex-direction:column;overflow:hidden}
     <button class="play" id="play" aria-label="Tocar">▶</button>
     <span class="tc" id="tc">00:00.0</span>
     <span class="mu" id="durs"></span>
+    <span class="marcas"><button type="button" class="btn sm gh" id="mk-in" title="Marca a ENTRADA do trecho neste ponto (tecla I)">[ Entrada</button><button type="button" class="btn sm gh" id="mk-out" title="Marca a SAÍDA do trecho neste ponto (tecla O)">Saída ]</button><button type="button" class="btn sm" id="mk-cut" title="Corta o trecho marcado (tecla X). Dica: arraste na linha do tempo para marcar." disabled>✂ Cortar trecho</button><span class="mu" id="mk-info"></span></span>
+    <button type="button" class="btn sm" id="cort-ini" title="Corta do começo do vídeo até este ponto (tela de espera, vinheta…)">✂ Cortar antes daqui</button>
+    <button type="button" class="btn sm" id="cort-fim" title="Corta deste ponto até o fim do vídeo (créditos, tela final…)">✂ Cortar depois daqui</button>
+    <button type="button" class="btn sm" id="cort-auto" title="Eu procuro sozinho a tela de espera no começo e os créditos no fim">✨ Limpar pontas</button>
     <label class="zoom">Zoom <input type="range" id="zoom" min="1" max="12" step="0.5" value="1"></label>
    </div>
   </div>
@@ -150,7 +157,7 @@ body{display:flex;flex-direction:column;overflow:hidden}
    <div class="trilha tcort" id="tr-cortes"><span class="nome">Cortes</span></div>
    <div class="trilha"><div class="tv" id="tr-v"><span class="nome">Vídeo</span></div></div>
    <div class="trilha"><div class="ta" id="tr-a"><span class="nome">Áudio</span></div></div>
-   <div id="sombras"></div>
+   <div id="sombras"></div><div class="selmarca" id="marca" hidden></div>
    <div class="cabeca" id="cab"></div>
   </div></div>
  </section>

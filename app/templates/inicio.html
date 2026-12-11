@@ -41,6 +41,11 @@
 .links a{font-size:12px;padding:4px 10px;border-radius:999px;background:var(--c2);color:var(--mu)}
 .proj{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
 .proj .midia:hover{border-color:var(--azul)}
+.juntar{position:absolute;top:8px;left:8px;z-index:2;cursor:pointer}.juntar input{position:absolute;opacity:0}
+.juntar b{display:grid;place-items:center;min-width:26px;height:26px;border-radius:8px;background:rgba(0,0,0,.6);border:2px solid #fff;color:#141a05;font-size:13px}
+.juntar input:checked+b{background:var(--lima);border-color:var(--lima)}
+.barra-ep{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:50;display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--c2);border:1px solid var(--ln);border-radius:18px;padding:10px 14px;box-shadow:0 10px 40px rgba(0,0,0,.5);max-width:94vw}
+.barra-ep[hidden]{display:none}
 .vazio{border:1px dashed var(--ln);border-radius:20px;padding:28px;text-align:center;color:var(--mu)}
 @media(max-width:860px){.pagina{grid-template-columns:1fr}.importar{position:static}}
 {% endblock %}
@@ -57,7 +62,8 @@
   {% if e == 'apagar' %}<div class="aviso" style="margin-top:10px">Para apagar tudo, escreva APAGAR na caixa.</div>{% endif %}
   <form method="post" action="/importar" enctype="multipart/form-data">
    <label class="rot">Link</label><input type="url" name="link" placeholder="https://…">
-   <label class="rot">ou arquivo</label><input type="file" name="arquivo" accept="video/*" style="font-size:13px;color:var(--mu)">
+   <label class="rot">ou arquivo</label><input type="file" name="arquivo" accept="video/*" multiple style="font-size:13px;color:var(--mu)">
+   <p class="mu" style="font-size:12px;margin:4px 0 0">Pode escolher vários arquivos de uma vez.</p>
    <label class="rot">Título (opcional)</label><input type="text" name="titulo">
    <label class="rot">Áudio no idioma (dublagem do YouTube)</label>
    <select name="idioma" id="idioma-yt"><option value="">Original do vídeo</option>{% for k,v in nomes.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select>
@@ -68,6 +74,7 @@
     <label><input type="radio" name="destino" value="biblioteca" checked><span>Só guardar</span></label>
     <label><input type="radio" name="destino" value="editar"><span>Editar</span></label>
     <label><input type="radio" name="destino" value="traduzir"><span>Traduzir</span></label>
+    <label title="Vários vídeos curtos viram UM episódio: tiro os créditos de cada um e deixo só os do último"><input type="radio" name="destino" value="episodio"><span>Juntar num episódio</span></label>
    </div>
    <div id="pedido-idioma" hidden>
     {% set pre = 'pedido_' %}{% include "_traduzir.html" %}
@@ -92,6 +99,7 @@
   {% for it in itens %}
    <article class="midia" data-card="b-{{ it.id }}" data-etapa="{{ it.etapa }}{{ it.progresso or '' }}{{ (it.versoes or [])|length }}{{ it.aviso_audio or '' }}">
     <div class="capa">
+     {% if it.versoes %}<label class="juntar" title="Marcar para juntar num episódio (na ordem em que marcar)"><input type="checkbox" data-junta="{{ it.id }}"><b></b></label>{% endif %}
      {% if it.etapa != 'fila' and it.etapa != 'baixando' %}<img src="/biblioteca/{{ it.id }}/arquivo/video.jpg" alt="" loading="lazy" onerror="this.remove()">{% endif %}
      {% if it.duracao %}<span class="dur">{{ it.duracao|mmss }}</span>{% endif %}
      {% if it.etapa != 'pronto' %}<span class="est pilula {{ 'verm' if it.etapa == 'erro' else 'azul' }}">{{ etapas[it.etapa] }}</span>{% endif %}
@@ -154,6 +162,15 @@
  </section>
 </div>
 
+<form class="barra-ep" id="barra-ep" method="post" action="/episodio" hidden>
+ <b id="ep-n"></b>
+ <input type="hidden" name="ids" id="ep-ids">
+ <input type="text" name="titulo" placeholder="Título do episódio" style="max-width:220px">
+ <label class="check" style="margin:0"><input type="checkbox" name="creditos" checked> tirar os créditos de cada um (menos do último)</label>
+ <label class="check" style="margin:0"><input type="checkbox" name="espera"> tirar tela de espera (menos do primeiro)</label>
+ <button class="btn">🎬 Juntar num episódio</button>
+</form>
+
 <div class="modal" id="custo"><div class="cartao">
  <h2 style="font-size:20px">Dublagem com custo</h2>
  <p id="custo-txt" class="mu"></p>
@@ -192,6 +209,28 @@ fi.addEventListener('submit',e=>{ if(fi.destino.value!=='traduzir'||fi.pedido_oq
   {% if tem_eleven %}txt.textContent='A dublagem IA é cobrada por minuto de vídeo na SUA conta ElevenLabs (o valor depende do seu plano). Seguir?'; document.getElementById('custo-sim').hidden=false;
   {% else %}txt.textContent='Cadastre antes a sua chave da ElevenLabs em Configurações (menu do topo).'; document.getElementById('custo-sim').hidden=true;{% endif %}
   alvo={confirmo:{},submit:()=>{fi.dataset.custoOk='1'; modal.classList.remove('on'); fi.requestSubmit();}}; modal.classList.add('on'); },true);
+/* 11/12 (Kennedy): varios arquivos de uma vez; "Juntar num episodio" junta todos (na ordem dos nomes) */
+async function subirUm(arq,pr,rot){
+  const r=await fetch('/api/envio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tamanho:arq.size})}); const d=await r.json(); if(!d.id) throw new Error(d.erro||'falhou');
+  const P=8*1024*1024, n=Math.ceil(arq.size/P); let prox=0, feito=0, t0=Date.now();
+  async function um(){ while(prox<n){ const i=prox++; const ini=i*P; for(let k=0;;k++){ try{ const x=await fetch('/api/envio/'+d.id+'/'+ini,{method:'PUT',body:arq.slice(ini,Math.min(arq.size,ini+P))}); if(!x.ok) throw 0; break; }catch(_){ if(k>=5) throw new Error('a conexão caiu várias vezes'); await new Promise(z=>setTimeout(z,1500*(k+1))); } }
+    feito++; const mb=feito*P/1048576, s=(Date.now()-t0)/1000; pr.textContent=rot+'Enviando: '+Math.round(feito/n*100)+'% · '+(mb/s).toFixed(1)+' MB/s'; } }
+  await Promise.all([um(),um(),um(),um()]);
+  return {id:d.id,nome:arq.name};
+}
+fi.addEventListener('submit',async e=>{
+  const fs=[...fi.arquivo.files]; if(fs.length<2&&fi.destino.value!=='episodio') return;
+  if(!fs.length) return; e.preventDefault(); e.stopImmediatePropagation();
+  if(!fi.autorizado||!fi.autorizado.checked){ fi.reportValidity(); return; }
+  const bt=fi.querySelector('button'), pr=document.getElementById('envio-prog'); bt.disabled=true; pr.hidden=false;
+  try{
+    fs.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+    const env=[]; for(let i=0;i<fs.length;i++) env.push(await subirUm(fs[i],pr,'Vídeo '+(i+1)+' de '+fs.length+' · '));
+    pr.textContent='Enviado. Abrindo…';
+    const r=await fetch('/importar-varios',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({envios:env,destino:fi.destino.value,titulo:fi.titulo.value,idioma:fi.idioma?fi.idioma.value:'',canal:fi.canal?fi.canal.value:'Raíces'})});
+    const d=await r.json(); location.href=d.ir||'/#biblioteca';
+  }catch(err){ pr.textContent='Não consegui enviar: '+err.message+'. Tente de novo.'; bt.disabled=false; }
+},true);
 fi.addEventListener('submit',async e=>{
   const arq=fi.arquivo.files[0]; if(!arq||fi.envio.value) return;
   e.preventDefault(); const bt=fi.querySelector('button'), pr=document.getElementById('envio-prog'); bt.disabled=true; pr.hidden=false; pr.textContent='Preparando o envio…';
@@ -205,9 +244,15 @@ fi.addEventListener('submit',async e=>{
   }catch(err){ pr.textContent='Não consegui enviar: '+err.message+'. Tente de novo.'; bt.disabled=false; }
 });
 
+const ordem=[];
+function juntarSync(){ document.querySelectorAll('[data-junta]').forEach(x=>{const i=ordem.indexOf(x.dataset.junta); x.checked=i>=0; const t=i>=0?String(i+1):''; if(x.nextElementSibling.textContent!==t) x.nextElementSibling.textContent=t;});
+  const b=document.getElementById('barra-ep'); b.hidden=ordem.length<2; const en=document.getElementById('ep-n'); if(en.textContent!==ordem.length+' vídeos') en.textContent=ordem.length+' vídeos'; document.getElementById('ep-ids').value=ordem.join(','); }
+document.addEventListener('change',e=>{ const c=e.target.closest&&e.target.closest('[data-junta]'); if(!c) return; const i=ordem.indexOf(c.dataset.junta);
+  if(c.checked&&i<0) ordem.push(c.dataset.junta); if(!c.checked&&i>=0) ordem.splice(i,1); juntarSync(); });
+new MutationObserver(()=>{ if(ordem.length) juntarSync(); }).observe(document.body,{childList:true,subtree:true});
 /* 04/12 (Kennedy: "a janela encolhe antes de eu terminar"): NADA de recarregar a página. A cada 6 s troca só os cartões que
    mudaram de etapa; nunca o formulário de subida, nunca o cartão em que você está mexendo (foco ou seleção dentro dele). */
-const ocupado=()=>[...document.querySelectorAll('.est')].some(x=>/Baixando|Na fila|Traduzindo|Dublando|Gravando|Analisando|Renderizando/.test(x.textContent));
+const ocupado=()=>[...document.querySelectorAll('.est')].some(x=>/Baixando|Na fila|Traduzindo|Dublando|Gravando|Analisando|Renderizando|Juntando/.test(x.textContent));
 async function viva(){
   try{
     if(document.hidden||!ocupado()) return;

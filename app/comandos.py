@@ -6,6 +6,13 @@ import resumo as R
 
 AJUDA = (
     "Comandos que eu entendo:\n"
+    "PONTAS (início e fim):\n"
+    "• tira 15 segundos do começo · corta 1 minuto do final\n"
+    "• começa em 00:12 · termina em 52:30 · corta 10 s do início e 30 s do final\n"
+    "• tira a tela de espera · tira os créditos · limpa as pontas (eu acho sozinho)\n"
+    "• no player: pare no ponto e use ✂ Cortar antes daqui / ✂ Cortar depois daqui\n"
+    "EDIÇÃO MANUAL: arraste na linha do tempo (ou teclas I e O) e ✂ Cortar trecho (tecla X)\n"
+    "OUTROS:\n"
     "• corta de 02:10 a 02:30\n"
     "• corta os primeiros 15 segundos · corta os últimos 20 segundos\n"
     "• corta tudo depois de 18:40\n"
@@ -72,6 +79,149 @@ def lista(job):
         marca = "✂" if c["ativo"] else "·"
         linhas.append(f"{marca} {i}. {mmss(c['t0'])}–{mmss(c['t1'])} {c.get('categoria') or c['tipo']}: {c.get('texto', '')[:60]}")
     return "\n".join(linhas)
+
+
+# ---------------------------------------------------------------- pontas (11/12, Kennedy: "corta as pontas do video:
+# creditos no fim, tela de espera no inicio; ele nao entende nada do que falo") -> frases livres, sem IA
+NUM = {"um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9,
+       "dez": 10, "onze": 11, "doze": 12, "treze": 13, "quatorze": 14, "catorze": 14, "quinze": 15, "dezesseis": 16,
+       "dezessete": 17, "dezoito": 18, "dezenove": 19, "vinte": 20, "trinta": 30, "quarenta": 40, "cinquenta": 50, "sessenta": 60}
+ACAO = r"(?:cort\w*|tir\w*|remov\w*|apag\w*|elimin\w*|exclu\w*|limp\w*|apar\w*|pul\w*|sai\w*|arranc\w*)"
+INI = r"(?:inicio|comeco|abertura|frente|primeir\w*|inicia\w*|tela de espera|espera|claquete|contagem)"
+FIM = r"(?:final|fim|finalzinho|ultim\w*|creditos?|encerramento|rabo|finais)"
+
+
+def _norm(f):
+    f = re.sub(r"\bum minuto e meio\b", "90 s", f)
+    f = re.sub(r"\bmeio minuto\b", "30 s", f)
+    f = re.sub(r"\b(\d+)\s*h(?:oras?)?\s*(\d{1,2})\s*(?:min|m)\w*", lambda m: "%d:%02d:00" % (int(m.group(1)), int(m.group(2))), f)
+    f = re.sub(r"\b(\d+)\s*(?:min|m)\s*(\d{1,2})\s*(?:s|seg\w*)?\b", lambda m: "%d:%02d" % (int(m.group(1)), int(m.group(2))), f)
+    f = re.sub(r"\b(vinte|trinta|quarenta|cinquenta) e (um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove)\b",
+               lambda m: str(NUM[m.group(1)] + NUM[m.group(2)]), f)
+    f = re.sub(r"\b(" + "|".join(NUM) + r")\b(?=\s*(?:s\b|seg|min|m\b))", lambda m: str(NUM[m.group(1)]), f)
+    return f
+
+
+def _tem_tempo(txt):
+    m = re.search(T, txt)
+    return tempo(m.group(1)) if m else None
+
+
+def _ponta(job, lado, a, b, txt):
+    """troca o corte de ponta anterior do mesmo lado (pedir de novo = ajusta, nao empilha)"""
+    dur = job["midia"]["duracao"]
+    a, b = max(0.0, a), min(dur, b)
+    if b - a < 0.1:
+        return f"Esse tempo não cabe no vídeo (duração {mmss(dur)})."
+    if b - a > dur * 0.9:
+        return f"Isso cortaria quase o vídeo inteiro (duração {mmss(dur)}). Confira o tempo."
+    _guardar(job)
+    job["cortes"] = [c for c in job["cortes"] if c.get("ponta") != lado]
+    job["cortes"].append({"id": "p" + uuid.uuid4().hex[:5], "tipo": "manual", "ponta": lado, "t0": a, "t1": b,
+                          "categoria": "Início" if lado == "ini" else "Final", "texto": txt, "ativo": True})
+    ordenar(job)
+    return (f"✂ Início: corto de 00:00 até {mmss(b)} (o vídeo começa em {mmss(b)})." if lado == "ini"
+            else f"✂ Final: corto de {mmss(a)} até o fim ({b - a:.0f} s a menos).")
+
+
+def _detectar(job, lado):
+    """acha sozinho a tela de espera (imagem parada/preta no comeco) ou os creditos (fim escuro/parado)"""
+    import subprocess
+    dur = job["midia"]["duracao"]
+    arq = job.get("arquivo")
+    if not arq:
+        return None
+    janela = min(600.0, dur * 0.4)
+    ss = 0.0 if lado == "ini" else max(0.0, dur - janela)
+    pic = "0.98" if lado == "ini" else "0.85"   # creditos: letras sobre fundo preto (quase tudo preto)
+    try:
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-ss", "%.2f" % ss, "-t", "%.2f" % janela, "-i", arq, "-an", "-sn",
+                            "-vf", "fps=4,scale=320:-2,blackdetect=d=0.5:pic_th=%s:pix_th=0.12,freezedetect=n=0.004:d=1.5" % pic,
+                            "-f", "null", "-"], capture_output=True, text=True, timeout=300)
+    except Exception:
+        return None
+    seg = []
+    for a, b in re.findall(r"black_start:([\d.]+)\s+black_end:([\d.]+)", r.stderr):
+        seg.append((float(a) + ss, float(b) + ss))
+    fs = [float(x) + ss for x in re.findall(r"freeze_start:\s*([\d.]+)", r.stderr)]
+    fe = [float(x) + ss for x in re.findall(r"freeze_end:\s*([\d.]+)", r.stderr)]
+    for i, a in enumerate(fs):
+        seg.append((a, fe[i] if i < len(fe) else dur))
+    if lado == "ini":
+        cur = 0.0
+        for a, b in sorted(seg):
+            if a <= cur + 0.8:
+                cur = max(cur, b)
+        return cur if cur >= 1.0 else None
+    cur = dur
+    for a, b in sorted(seg, key=lambda x: -x[1]):
+        if b >= cur - 1.0:
+            cur = min(cur, a)
+    return cur if dur - cur >= 2.0 else None
+
+
+def pontas(job, f):
+    """frases de cortar comeco/fim. Retorna a resposta ou None (nao era sobre pontas)."""
+    dur = job["midia"]["duracao"]
+    f = _norm(f)
+    resp = []
+    # "deixa so de A ate B" / "mantem de A a B" / "aproveita de A a B"
+    m = re.search(rf"(?:deix\w*|mant\w*|aproveit\w*|fica|usa|so)\s+(?:so\s+|somente\s+|apenas\s+)?(?:de|do|entre)\s+{T}\s*(?:a|ate|-|ao|e)\s*{T}", f)
+    if m:
+        a, b = tempo(m.group(1)), tempo(m.group(2))
+        if b <= a:
+            return "O fim precisa ser depois do início."
+        r1 = _ponta(job, "ini", 0, a, "Começo cortado") if a > 0.05 else ""
+        r2 = _ponta(job, "fim", b, dur, "Final cortado") if b < dur - 0.05 else ""
+        return "\n".join(x for x in (r1, r2) if x) or "Esse trecho já é o vídeo inteiro."
+    if not re.search(INI + "|" + FIM + r"|\bcomec\w*|\btermin\w*|\bacab\w*|\bpontas?\b|\bantes d|\bdepois d|\ba partir d|\bate\b", f):
+        return None
+    # frases com "e"/","/"depois": "corta 10s do inicio e 30s do final"
+    partes = [x for x in re.split(r"\s*(?:,|;|\be\b|\btambem\b|\bmais\b)\s*", f) if x.strip()]
+    junta, i = [], 0
+    while i < len(partes):   # "1 minuto e 30" ja virou 1:30; partes sem acao herdam a da anterior
+        junta.append(partes[i])
+        i += 1
+    feito = False
+    for p in junta:
+        t = _tem_tempo(p)
+        ini, fim = re.search(INI, p), re.search(FIM, p)
+        if re.search(r"\bpontas?\b", p) and t is None:
+            for lado in ("ini", "fim"):
+                x = _detectar(job, lado)
+                if x is not None:
+                    resp.append(_ponta(job, lado, 0, x, "Tela de espera (achei sozinho)") if lado == "ini"
+                                else _ponta(job, lado, x, dur, "Créditos (achei sozinho)"))
+            feito = True
+            if not resp:
+                resp.append("Não achei tela parada no começo nem créditos no fim. Me diga o tempo: “começa em 00:12”, “termina em 52:30”.")
+            continue
+        if t is None:
+            if ini or fim:
+                lado = "ini" if ini else "fim"
+                x = _detectar(job, lado)
+                feito = True
+                if x is None:
+                    resp.append("Não achei sozinho " + ("a tela de espera no começo" if lado == "ini" else "os créditos no fim") +
+                                ". Me diga o tempo, ex.: " + ("“começa em 00:12”." if lado == "ini" else "“termina em 52:30”."))
+                else:
+                    resp.append(_ponta(job, "ini", 0, x, "Tela de espera (achei sozinho)") if lado == "ini"
+                                else _ponta(job, "fim", x, dur, "Créditos (achei sozinho)"))
+            continue
+        # com tempo: ponto (ate/a partir de/comeca/termina) ou quantidade (10 s do inicio / ultimos 20 s)
+        if re.search(r"\b(?:comec\w*|inici\w*)\s+(?:em|no|na|a partir d\w*|aos?|com)\b", p) or re.search(r"\b(?:antes d\w*)\s", p) or \
+                re.search(rf"\b(?:do|o|desde o)\s+(?:inicio|comeco)\s+(?:ate|a)\s+{T}", p) or re.search(rf"^{ACAO}?\s*(?:tudo\s+)?ate\s+{T}", p.strip()):
+            resp.append(_ponta(job, "ini", 0, t, "Começo cortado")); feito = True
+        elif re.search(r"\b(?:termin\w*|acab\w*|encerr\w*|fecha\w*)\s+(?:em|no|na|aos?)\b", p) or re.search(r"\b(?:depois d\w*|a partir d\w*|apos|desde)\s", p) or \
+                re.search(rf"\bde\s+{T}\s+(?:ate|ao|a)\s+o?\s*(?:fim|final)", p):
+            resp.append(_ponta(job, "fim", t, dur, "Final cortado")); feito = True
+        elif ini or (re.search(r"\bprimeir", p)):
+            resp.append(_ponta(job, "ini", 0, t, "Começo cortado")); feito = True
+        elif fim:
+            resp.append(_ponta(job, "fim", dur - t, dur, "Final cortado")); feito = True
+    if not feito:
+        return None
+    return "\n".join(resp) + "\n(Ficou errado? Escreva “desfaz”.)"
 
 
 def _abertura(job, f):
@@ -160,6 +310,9 @@ def executar(job, frase):
         if b <= a:
             return "O fim precisa ser depois do início.", None
         return _manual(job, a, b, f"Corte pedido: {mmss(a)}–{mmss(b)}"), None
+    r = pontas(job, f)   # 11/12: comeco/fim em frase livre (tela de espera, creditos, "tira 15 s do comeco"...)
+    if r:
+        return r, None
     m = re.search(rf"(?:corta|tira|remove)\w*\s+(?:os\s+)?primeiros?\s+{T}", f)
     if m:
         return _manual(job, 0, tempo(m.group(1)), "Começo cortado"), None

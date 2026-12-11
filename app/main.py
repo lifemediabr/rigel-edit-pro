@@ -45,7 +45,7 @@ app = FastAPI(title="Rigel Edit Pro")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 tpl = Jinja2Templates(directory=BASE / "templates")
 tpl.env.filters["mmss"] = P.mmss
-ETAPAS = {"fila": "Na fila", "baixando": "Baixando", "analisando": "Analisando", "revisao": "Em revisão",
+ETAPAS = {"juntando": "Juntando vídeos", "fila": "Na fila", "baixando": "Baixando", "analisando": "Analisando", "revisao": "Em revisão",
           "renderizando": "Renderizando", "pronto": "Pronto", "erro": "Erro", "traduzindo": "Traduzindo",
           "dublando": "Dublando", "legendando": "Gravando a legenda"}
 
@@ -341,6 +341,62 @@ def tarefa_clipes(job):
     mexer_job(job["id"], clipes="pronto")
 
 
+def tarefa_episodio(job):
+    """11/12 (Kennedy): varios videos curtos -> UM episodio. Tira os creditos do fim de cada um (menos do ultimo,
+    que fecha o episodio) e junta tudo em 1080p; depois segue o fluxo normal (analise, cortes, render)."""
+    import subprocess
+    import comandos as C
+    pasta = JOBS / job["id"]
+    partes, resumo = [], []
+    ids = job.get("partes_ids") or []
+    for n, lid in enumerate(ids):
+        it = ler_item(lid)
+        if it and it.get("etapa") in ("fila", "baixando"):
+            time.sleep(3)
+            fila.put(("episodio", job["id"]))   # ainda baixando: volta para o fim da fila (nao trava a fila)
+            return
+        if not it or not it.get("arquivo") or it.get("etapa") == "erro":
+            raise RuntimeError(f"O vídeo {n + 1} não está pronto na biblioteca.")
+        m = P.analisar_midia(Path(it["arquivo"]))
+        ini, fim = 0.0, m["duracao"]
+        if job.get("tirar_creditos", True) and n < len(ids) - 1:
+            x = C._detectar({"midia": {"duracao": m["duracao"]}, "arquivo": it["arquivo"]}, "fim")
+            if x is not None and m["duracao"] - x < m["duracao"] * 0.5:
+                fim = x
+        if job.get("tirar_espera") and n > 0:
+            x = C._detectar({"midia": {"duracao": m["duracao"]}, "arquivo": it["arquivo"]}, "ini")
+            if x is not None and x < fim * 0.5:
+                ini = x
+        partes.append((it["arquivo"], ini, fim))
+        corte = []
+        if ini > 0:
+            corte.append(f"começo até {P.mmss(ini)}")
+        if fim < m["duracao"] - 0.05:
+            corte.append(f"créditos a partir de {P.mmss(fim)} ({m['duracao'] - fim:.0f} s)")
+        resumo.append(f"{n + 1}. {it.get('titulo', '')[:60]}: " + (", ".join(corte) if corte else "inteiro"))
+        mexer_job(job["id"], progresso=round((n + 1) / len(ids) * 30))
+    cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error"]
+    fc = ""
+    for i, (arq, a, b) in enumerate(partes):
+        cmd += ["-ss", "%.3f" % a, "-t", "%.3f" % (b - a), "-i", arq]
+        fc += (f"[{i}:v:0]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,"
+               f"setsar=1,fps=30,format=yuv420p[v{i}];[{i}:a:0]aresample=48000:async=1,aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}];")
+    fc += "".join(f"[v{i}][a{i}]" for i in range(len(partes))) + f"concat=n={len(partes)}:v=1:a=1[v][a]"
+    saida = pasta / "episodio.mp4"
+    cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(saida)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0 or not saida.exists():
+        raise RuntimeError("Não consegui juntar os vídeos: " + (r.stderr or "")[-400:])
+    job = ler_job(job["id"])
+    job.update(arquivo=str(saida), etapa="fila")
+    job.setdefault("chat", []).append({"de": "rigel", "modo": "rapido", "texto":
+        f"Juntei {len(partes)} vídeos num episódio. O que tirei de cada um:\n" + "\n".join(resumo) +
+        "\nOs créditos do último ficaram para fechar o episódio."})
+    gravar_job(job)
+    tarefa_analisar(job)
+
+
 def trabalhador(f):
     while True:
         tipo, ident, *extra = f.get()
@@ -356,7 +412,8 @@ def _executar(tipo, ident, extra):
             {"baixar": lambda: tarefa_baixar(alvo), "traduzir": lambda: tarefa_traduzir(alvo, *extra),
              "pacote": lambda: tarefa_pacote(alvo, *extra),
              "dublar": lambda: tarefa_dublar(alvo, *extra), "analisar": lambda: tarefa_analisar(alvo),
-             "renderizar": lambda: tarefa_render(alvo), "clipes": lambda: tarefa_clipes(alvo)}[tipo]()
+             "renderizar": lambda: tarefa_render(alvo), "clipes": lambda: tarefa_clipes(alvo),
+             "episodio": lambda: tarefa_episodio(alvo)}[tipo]()
         except Exception as e:
             traceback.print_exc()
             if tipo in ("baixar", "traduzir", "dublar", "pacote"):
@@ -380,7 +437,9 @@ def retomar():
         elif it["etapa"] in ("traduzindo", "dublando", "legendando"):
             it.update(etapa="erro", erro="O servidor reiniciou no meio. Peça de novo."); gravar_item(it)
     for j in lista_jobs():
-        if j["etapa"] in ("fila", "analisando") and not j.get("midia"):
+        if j["etapa"] == "juntando":
+            fila.put(("episodio", j["id"]))
+        elif j["etapa"] in ("fila", "analisando") and not j.get("midia"):
             fila.put(("analisar", j["id"]))
         elif j["etapa"] in ("fila", "renderizando") and j.get("midia"):
             fila.put(("renderizar", j["id"]))
@@ -655,6 +714,54 @@ async def envio_pedaco(uid: str, ini: int, req: Request):
             fh.write(parte)
             n += len(parte)
     return {"ok": True, "n": n}
+
+
+def criar_episodio(ids, titulo, tirar_creditos=True, tirar_espera=False):
+    jid = novo_id()
+    (JOBS / jid).mkdir(parents=True)
+    job = {"id": jid, "criado": time.time(), "titulo": titulo or f"Episódio ({len(ids)} vídeos)", "item": ids[0], "arquivo": "",
+           "look": "docu", "destino": "playout", "usar_silencios": False, "etapa": "juntando", "canal": "Raíces", "chat": [],
+           "cortes": [], "silencios": [], "partes_ids": ids, "tirar_creditos": tirar_creditos, "tirar_espera": tirar_espera}
+    gravar_job(job)
+    fila.put(("episodio", jid))
+    return job
+
+
+@app.post("/episodio")
+async def episodio(req: Request):
+    f = await req.form()
+    ids = [x for x in (f.get("ids") or "").split(",") if x and ler_item(x)]
+    if len(ids) < 2:
+        return RedirectResponse("/#biblioteca", 303)
+    job = criar_episodio(ids, (f.get("titulo") or "").strip(), bool(f.get("creditos")), bool(f.get("espera")))
+    return RedirectResponse(f"/editor/{job['id']}", 303)
+
+
+@app.post("/importar-varios")
+async def importar_varios(req: Request):
+    """11/12 (Kennedy): varios arquivos de uma vez (ja enviados em pedacos por /api/envio). destino=episodio junta todos."""
+    d = await req.json()
+    ids = []
+    for e in d.get("envios") or []:
+        up = UPL / re.sub(r"[^a-f0-9]", "", str(e.get("id") or ""))[:32]
+        if not up.is_file():
+            continue
+        lid = novo_id()
+        pasta = BIB / lid
+        pasta.mkdir(parents=True)
+        nome = str(e.get("nome") or "video.mp4")
+        dest = pasta / f"video{(Path(nome).suffix.lower() or '.mp4')[:6]}"
+        shutil.move(str(up), dest)
+        gravar_item({"id": lid, "criado": time.time(), "titulo": Path(nome).stem or lid, "link": "", "idioma_pedido": d.get("idioma") or "",
+                     "canal": d.get("canal") or "Raíces", "etapa": "fila", "legendas": [], "arquivo": str(dest),
+                     "editar_depois": d.get("destino") == "editar", "pedido": "", "usuario": usuario(req)})
+        enfileirar(("baixar", lid))
+        ids.append(lid)
+        time.sleep(0.01)   # ids em ordem (novo_id usa o horario)
+    if d.get("destino") == "episodio" and len(ids) >= 2:
+        job = criar_episodio(ids, (d.get("titulo") or "").strip(), True, False)
+        return {"ir": f"/editor/{job['id']}"}
+    return {"ir": "/#biblioteca"}
 
 
 @app.post("/biblioteca/{lid}/editar")

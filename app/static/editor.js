@@ -2,8 +2,8 @@
 const ID = RIGEL.id, $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const mmss = t => { t = Math.max(0, t || 0); return String(Math.floor(t / 60)).padStart(2, "0") + ":" + (t % 60).toFixed(1).padStart(4, "0"); };
-const OCUPADO = ["fila", "baixando", "analisando", "renderizando"];
-const NOMES = {fila:"Na fila", baixando:"Baixando", analisando:"Analisando", revisao:"Em revisão", renderizando:"Renderizando", pronto:"Pronto", erro:"Erro"};
+const OCUPADO = ["juntando", "fila", "baixando", "analisando", "renderizando"];
+const NOMES = {juntando:"Juntando os vídeos", fila:"Na fila", baixando:"Baixando", analisando:"Analisando", revisao:"Em revisão", renderizando:"Renderizando", pronto:"Pronto", erro:"Erro"};
 const CORES = {pronto:"lima", revisao:"amar", erro:"verm"};
 const CAT = {chamada:"Chamada", tela_final:"Tela final", manual:"Manual", resumo:"Fora do corte"};
 const LOOKS = [["docu","Docu-reality","linear-gradient(90deg,#2a1a10,#c08a52,#f0d6a8)"],["neutro","Neutro","linear-gradient(90deg,#1b1d22,#8a8d93,#e9eaec)"],["original","Original","linear-gradient(90deg,#0b2a4a,#3d7bff,#ffd23f)"]];
@@ -36,7 +36,7 @@ function desenhar() {
   $("#bt-render").textContent = e === "pronto" && innerWidth > 900 ? "Renderizar de novo" : "Renderizar";
   $$("#fontes button")[2].disabled = e !== "pronto" && !J.saida;
   const sobre = $("#sobre");
-  if (!J.midia) { sobre.hidden = false; sobre.innerHTML = `<div><b>${NOMES[e] || e}…</b><br>${e === "erro" ? esc(J.erro) : "Abrindo o vídeo… em segundos ele aparece aqui."}</div>`; }
+  if (!J.midia) { sobre.hidden = false; sobre.innerHTML = `<div><b>${NOMES[e] || e}…</b><br>${e === "erro" ? esc(J.erro) : e === "juntando" ? "Tirando os créditos de cada vídeo e juntando tudo num episódio. Depois ele abre aqui." : "Abrindo o vídeo… em segundos ele aparece aqui."}</div>`; }
   else sobre.hidden = true;
   $("#etapa").title = e === "erro" ? (J.erro || "") : "";
   /* 01/12: análise não trava mais o editor — aviso discreto com a porcentagem real */
@@ -97,13 +97,57 @@ function timeline() {
     if (c.ativo) sb += `<span class="sombra" style="${pct(c.t0, c.t1)}"></span>`;
   });
   $("#tr-cortes").innerHTML = `<span class="nome">Cortes</span>` + mk;
-  $("#sombras").innerHTML = sb;
+  $("#sombras").innerHTML = sb; marcaDesenha();
   $$("#tr-cortes .mk[data-id]").forEach(m => m.onclick = e => { e.stopPropagation(); selecionar(m.dataset.id, true); });
 }
+/* 11/12 (Kennedy: "editar manualmente, como no CapCut: eu mesmo marco e digo faca"): entrada/saida + arrastar na linha do tempo */
+const MK = {a: null, b: null};
+function marcaDesenha() {
+  const ok = MK.a != null && MK.b != null && MK.b - MK.a >= 0.1, el = $("#marca");
+  $("#mk-cut").disabled = !ok;
+  $("#mk-info").textContent = MK.a == null && MK.b == null ? "" : `${MK.a != null ? mmss(MK.a) : "…"} → ${MK.b != null ? mmss(MK.b) : "…"}` + (ok ? ` (${(MK.b - MK.a).toFixed(1)} s)` : "");
+  if (MK.a == null || !J || !J.midia) { el.hidden = true; return; }
+  const d = J.midia.duracao, b = MK.b != null ? MK.b : MK.a;
+  el.hidden = false; el.style.left = (MK.a / d * 100) + "%"; el.style.width = Math.max(0.1, (b - MK.a) / d * 100) + "%";
+}
+function marca(lado, t) {
+  if (fonte === "final") { fonte = "original"; fonteVideo(); }
+  MK[lado] = Math.max(0, Math.min(J.midia.duracao, t));
+  if (MK.a != null && MK.b != null && MK.b < MK.a) [MK.a, MK.b] = [MK.b, MK.a];
+  marcaDesenha();
+}
+function cortaMarcado() {
+  if (!(MK.a != null && MK.b != null && MK.b - MK.a >= 0.1)) return;
+  const a = MK.a, b = MK.b; MK.a = MK.b = null; marcaDesenha();
+  comandoRapido(a < 0.05 ? "começa em " + mmss(b) : b > J.midia.duracao - 0.05 ? "termina em " + mmss(a) : `corta de ${mmss(a)} a ${mmss(b)}`);
+}
+$("#mk-in").onclick = () => marca("a", v.currentTime);
+$("#mk-out").onclick = () => marca("b", v.currentTime);
+$("#mk-cut").onclick = cortaMarcado;
+document.addEventListener("keydown", e => {
+  if (/TEXTAREA|INPUT|SELECT/.test(e.target.tagName) || e.ctrlKey || e.metaKey || !J || !J.midia) return;
+  const k = e.key.toLowerCase();
+  if (k === "i") marca("a", v.currentTime);
+  else if (k === "o") marca("b", v.currentTime);
+  else if (k === "x") cortaMarcado();
+  else if (k === "escape") { MK.a = MK.b = null; marcaDesenha(); }
+  else if (k === "arrowleft" || k === "arrowright") { e.preventDefault(); v.pause(); v.currentTime = Math.max(0, v.currentTime + (k === "arrowleft" ? -1 : 1) * (e.shiftKey ? 5 : 1 / 25)); }
+  else if ((k === "delete" || k === "backspace") && sel) { const c = J.cortes.find(x => x.id === sel); if (c) salvar({id: c.id, ativo: false}); }
+  else return;
+  e.preventDefault();
+});
+let arrasto = null;
+const tempoX = x => { const r = $("#tlin").getBoundingClientRect(); return Math.max(0, Math.min(J.midia.duracao, (x - r.left) / r.width * J.midia.duracao)); };
+$("#tlin").onmousedown = e => { if (!J.midia || e.button !== 0) return; arrasto = {x: e.clientX, t: tempoX(e.clientX), mov: false}; };
+document.addEventListener("mousemove", e => {
+  if (!arrasto) return;
+  if (Math.abs(e.clientX - arrasto.x) > 5) arrasto.mov = true;
+  if (arrasto.mov) { const t = tempoX(e.clientX); MK.a = Math.min(arrasto.t, t); MK.b = Math.max(arrasto.t, t); if (fonte === "final") { fonte = "original"; fonteVideo(); } marcaDesenha(); v.currentTime = t; }
+});
+document.addEventListener("mouseup", () => { setTimeout(() => arrasto = null, 0); });
 $("#tlin").onclick = e => {
-  if (!J.midia || fonte === "final") return;
-  const r = $("#tlin").getBoundingClientRect();
-  v.currentTime = Math.max(0, (e.clientX - r.left) / r.width * J.midia.duracao);
+  if (!J.midia || fonte === "final" || (arrasto && arrasto.mov)) return;
+  v.currentTime = tempoX(e.clientX);
 };
 $("#zoom").oninput = () => timeline();
 const ro = new ResizeObserver(() => J && timeline()); ro.observe($("#tl"));
@@ -181,7 +225,7 @@ function exportar() {
 }
 
 /* ---------------- Rigel (chat) */
-const CHIPS = {rapido: ["ajuda", "lista", "sem pausas", "corta os primeiros 10 segundos", "mantém todas as chamadas", "desfaz", "renderiza"],
+const CHIPS = {rapido: ["ajuda", "tira a tela de espera", "tira os créditos", "tira 10 segundos do começo", "corta 30 segundos do final", "lista", "sem pausas", "mantém todas as chamadas", "desfaz", "renderiza"],
                ia: ["Tem mais alguma chamada que você não marcou?", "Deixa o começo mais curto", "Resume o vídeo em 3 frases"]};
 function chat() {
   const lk = t => esc(t).replace(/(\/(?:biblioteca|job)\/[A-Za-z0-9_.\-\/]+\.(?:mp4|srt|zip))/g, '<a href="$1" target="_blank" style="color:#B8E536;text-decoration:underline;font-weight:700">▶ abrir / ⬇ baixar</a>')
@@ -222,6 +266,15 @@ async function enviar(texto) {
   if (r && r.chat) { J = r; desenhar(); }
   else { $("#txt").value = texto; J.chat = [...(J.chat || []).slice(0, -1), {de: "rigel", modo: "rapido", texto: "Não consegui falar com o servidor agora. O texto voltou para o campo: tente de novo."}]; chat(); }
 }
+/* 11/12 (Kennedy): cortar as pontas sem escrever nada: para o player no ponto e clica */
+async function comandoRapido(texto) {
+  if (!J || !J.midia) return;
+  J.chat = [...(J.chat || []), {de: "voce", modo: "rapido", texto}, {de: "rigel", modo: "rapido", texto: "…"}]; chat();
+  const r = await api(`/api/job/${ID}/mensagem`, {texto, modo: "rapido"}); if (r) { J = r; desenhar(); }
+}
+$("#cort-ini").onclick = () => { if (fonte === "final") return; v.pause(); comandoRapido("começa em " + mmss(v.currentTime)); };
+$("#cort-fim").onclick = () => { if (fonte === "final") return; v.pause(); comandoRapido("termina em " + mmss(v.currentTime)); };
+$("#cort-auto").onclick = () => comandoRapido("limpa as pontas");
 $("#form-msg").onsubmit = e => { e.preventDefault(); enviar($("#txt").value); };
 $("#txt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviar($("#txt").value); } };
 
